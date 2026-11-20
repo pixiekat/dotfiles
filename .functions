@@ -130,131 +130,144 @@ if [ -x "$(command -v docker)" ]; then
     }
 fi
 
-# grabs a youtube video by id at a given resolution (default 480p)
-# see below for updated version; kept for archival purposes
-#pixiekat-ytgrab() {
-#  local id="$1"
-#  local res="${2:-480}" # default to 480
-#  local url="https://www.youtube.com/watch?v=$id"
+#######################################################################
+# pixiekat-ytgrab — grab a youtube video by id, capped at a sane SD
+# resolution, with sidecars for jellyfin / ersatztv archival work.
 #
-#  # provide help for --help and --usage flags
-#  if [[ "$id" == "--help" || "$id" == "--usage" ]]; then
-#    echo "Usage: ytgrab <youtube_id> [resolution]"
-#    echo "Example: ytgrab dQw4w9WgXcQ 720"
-#    return 0
-#  fi
+# why 480 default: NTSC broadcast was ~480 visible lines, so for archival /
+# broadcast-sourced material the source is usually <=480 anyway. capping here
+# means we take the best *real* stream at or under our ceiling instead of
+# downloading someone's baked-in upscale (bigger files, fake detail).
 #
-#  # if we don't have an id, bail out
-#  if [ -z "$id" ]; then
-#    echo "Usage: ytgrab <youtube_id> [resolution]"
-#    return 1
-#  fi
+# usage: pixiekat-ytgrab <youtube_id> [max_height]
+#        pixiekat-ytgrab dQw4w9WgXcQ        # caps at 480
+#        pixiekat-ytgrab dQw4w9WgXcQ 360    # caps at 360
 #
-#  # fetch formats
-#  local fmt
-#  fmt=$(yt-dlp -F --cookies-from-browser vivaldi "$url")
+# @param  $1  youtube video id (11 chars: A-Z a-z 0-9 _ -)
+# @param  $2  optional max height in pixels (digits only, default 480)
+# @return yt-dlp's exit status (0 = grabbed or already in archive)
 #
-#  # printing the format output
-#  echo "$fmt"
+# @see https://github.com/yt-dlp/yt-dlp#format-selection
+# @see https://github.com/yt-dlp/yt-dlp#filesystem-options
+# @see https://mywiki.wooledge.org/BashGuide/Arrays
 #
-#  # pick video format matching the requested resolution
-#  local vfmt
-#  vfmt=$(echo "$fmt" | awk -v r="${res}p" '$0 ~ r && /video/ {print $1}' | head -n1)
-#
-#  # pick best m4a audio
-#  local afmt
-#  afmt=$(echo "$fmt" | awk '/m4a/ && /audio/ {print $1}' | head -n1)
-#
-#  # safety check
-#  if [ -z "$vfmt" ] || [ -z "$afmt" ]; then
-#    echo "Could not find matching formats (video ${res}p or m4a audio)."
-#    return 1
-#  fi
-#
-#  echo fetching: yt-dlp -f ${vfmt}+${afmt} --cookies-from-browser vivaldi --write-subs --no-write-auto-subs --sub-lang "en.*" $url
-#  yt-dlp -f "${vfmt}+${afmt}" --write-subs --cookies-from-browser vivaldi --no-write-auto-subs --sub-lang "en.*" "$url"
-#}
-
+# changelog:
+#   - fixed: --cookies-from-browser was being given TWO values. the second
+#     ("vivaldi+kwallet6") fell through as a stray positional arg, which
+#     yt-dlp treats as a url to download. the keyring hint never reached the
+#     cookie option, hence the "could not be decrypted" warnings.
+#   - added: input validation for id and max_height (both get interpolated
+#     into strings yt-dlp parses, so we only let through what we expect).
+#   - changed: options built as an array so every flag carries its own
+#     comment and quoting stays safe.
+#######################################################################
 if [ -x "$(command -v yt-dlp)" ]; then
-    # pixiekat-ytgrab — grab a youtube video by id, capped at a sane SD resolution.
-    #
-    # why 480 default: NTSC broadcast was ~480 visible lines, so for archival /
-    # broadcast-sourced material the source is usually <=480 anyway. capping here
-    # means we take the best *real* stream at or under our ceiling instead of
-    # downloading someone's baked-in upscale (bigger files, fake detail).
-    #
-    # usage: pixiekat-ytgrab <youtube_id> [max_height]
-    #        pixiekat-ytgrab dQw4w9WgXcQ        # caps at 480
-    #        pixiekat-ytgrab dQw4w9WgXcQ 360    # caps at 360
     pixiekat-ytgrab() {
-    local id="$1"
-    local res="${2:-480}"   # default ceiling = 480; override as 2nd arg
+        local id="$1"
+        local res="${2:-480}"   # default ceiling = 480; override as 2nd arg
 
-    # --- help / usage -------------------------------------------------------
-    if [[ "$id" == "--help" || "$id" == "--usage" ]]; then
-        echo "Usage: pixiekat-ytgrab <youtube_id> [max_height]"
-        echo "Example: pixiekat-ytgrab dQw4w9WgXcQ 480"
-        echo ""
-        echo "Env overrides:"
-        echo "  YTGRAB_BROWSER   cookies-from-browser source (default: vivaldi)"
-        echo "  YTGRAB_OUTDIR    output directory (default: current dir)"
-        echo "  YTGRAB_ARCHIVE   download-archive file (default: ~/.local/share/pixiekat/ytgrab-archive.txt)"
-        return 0
-    fi
+        # --- help / usage -----------------------------------------------------
+        if [[ "$id" == "--help" || "$id" == "--usage" ]]; then
+            echo "Usage: pixiekat-ytgrab <youtube_id> [max_height]"
+            echo "Example: pixiekat-ytgrab dQw4w9WgXcQ 480"
+            echo ""
+            echo "Env overrides:"
+            echo "  YTGRAB_BROWSER   cookies-from-browser source, as browser[+keyring]"
+            echo "                   (default: vivaldi+kwallet6)"
+            echo "  YTGRAB_OUTDIR    output directory (default: current dir)"
+            echo "  YTGRAB_ARCHIVE   download-archive file"
+            echo "                   (default: ~/.local/share/pixiekat/ytgrab-archive.txt)"
+            return 0
+        fi
 
-    # --- bail if no id ------------------------------------------------------
-    if [ -z "$id" ]; then
-        echo "Usage: pixiekat-ytgrab <youtube_id> [max_height]" >&2
-        return 1
-    fi
+        # --- bail if no id ----------------------------------------------------
+        if [ -z "$id" ]; then
+            echo "Usage: pixiekat-ytgrab <youtube_id> [max_height]" >&2
+            return 1
+        fi
 
-    local url="https://www.youtube.com/watch?v=$id"
+        # --- validate the id --------------------------------------------------
+        # youtube ids are exactly 11 chars from [A-Za-z0-9_-]. rejecting anything
+        # else means a pasted full url, a typo, or something weird (spaces, shell
+        # metacharacters) fails loudly here instead of confusing yt-dlp later.
+        if [[ ! "$id" =~ ^[A-Za-z0-9_-]{11}$ ]]; then
+            echo "pixiekat-ytgrab: '$id' doesn't look like an 11-char youtube id" >&2
+            echo "  (pass just the id, e.g. LWABMG5DAQM — not the full url)" >&2
+            return 1
+        fi
 
-    # --- configurable bits (env vars, with defaults) ------------------------
-    # which browser to pull cookies from. you're on firefox nightly now, so you
-    # may want YTGRAB_BROWSER=firefox — left as vivaldi to match your original.
-    local browser="${YTGRAB_BROWSER:-vivaldi}"
+        # --- validate the height ceiling --------------------------------------
+        # $res gets dropped straight into the format string below. digits only,
+        # so a stray "480]/b" or similar can't rewrite the selector.
+        if [[ ! "$res" =~ ^[0-9]+$ ]]; then
+            echo "pixiekat-ytgrab: max_height must be a number, got '$res'" >&2
+            return 1
+        fi
 
-    # where files land. default to $PWD so single grabs stay where you are,
-    # but you can point this at your ISO-8601 tree for batch runs.
-    local outdir="${YTGRAB_OUTDIR:-.}"
+        local url="https://www.youtube.com/watch?v=$id"
 
-    # download-archive: yt-dlp records every grabbed id here and SKIPS them on
-    # re-runs. this is the "never re-fetch what i already have" instinct, same
-    # as your seedbox/backup discipline. safe to share across all your grabs.
-    local archive="${YTGRAB_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-archive.txt}"
-    mkdir -p "$(dirname "$archive")"   # make sure the dir exists first
+        # --- configurable bits (env vars, with defaults) ----------------------
+        # which browser to pull cookies from, as ONE value: browser[+keyring].
+        # vivaldi is chromium-family, so on kde plasma 6 its cookie key lives in
+        # kwallet 6 — telling yt-dlp that up front fixes the decrypt warnings.
+        # on firefox nightly you'd use YTGRAB_BROWSER=firefox (no keyring needed;
+        # firefox doesn't encrypt its cookie db the same way).
+        local browser="${YTGRAB_BROWSER:-vivaldi+kwallet6}"
 
-    # --- format selection (replaces the old -F + awk scraping) --------------
-    # yt-dlp's own selector language does what the awk did, but robustly:
-    #   bv*[height<=N][ext=mp4]+ba[ext=m4a]  ideal: mp4 video <=ceiling + m4a audio
-    #   /bv*[height<=N]+ba                   fallback: any video <=ceiling + any audio
-    #   /b[height<=N]                        fallback: best PRE-MUXED stream <=ceiling
-    #   /b                                   last resort: best anything (rare/old uploads)
-    # the '/' is yt-dlp's "try-left-then-right" operator — graceful degradation
-    # expressed as a format string. [height<=480] is ANCHORED so 480 can never
-    # accidentally match inside "1080" the way the old substring regex could.
-    #local fmt="bv*[height<=${res}][ext=mp4]+ba[ext=m4a]/bv*[height<=${res}]+ba/b[height<=${res}]/b"
-    local fmt="bv*[height<=${res}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${res}]+ba/b[height<=${res}]/b"
+        # where files land. default to $PWD so single grabs stay where you are,
+        # but you can point this at your ISO-8601 tree for batch runs.
+        local outdir="${YTGRAB_OUTDIR:-.}"
 
-    # --- the grab -----------------------------------------------------------
-    # throttle flags keep us a polite scraper (essential once you loop over many
-    # ids): jittered sleeps look less robotic than a fixed delay.
-    #   --sleep-requests   pause between metadata/API calls
-    #   --sleep-interval / --max-sleep-interval   RANDOM pause between downloads
-    # sidecars (--write-info-json / --write-thumbnail) preserve the uploader's
-    # description + poster frame — for archive uploads the real date/context
-    # often lives in that description, so it's worth keeping their cataloging.
-    yt-dlp \
-        -f "$fmt" \
-        --cookies-from-browser "$browser" \
-        --download-archive "$archive" \
-        --write-subs --no-write-auto-subs --sub-lang "en.*" \
-        --write-info-json --write-thumbnail \
-        --sleep-requests 1.5 \
-        --sleep-interval 5 --max-sleep-interval 15 \
-        -o "$outdir/%(title)s [%(upload_date>%Y-%m-%d)s - %(id)s].%(ext)s" \
-        "$url"
+        # download-archive: yt-dlp records every grabbed id here and SKIPS them on
+        # re-runs. the "never re-fetch what i already have" instinct. safe to
+        # share across all your grabs.
+        local archive="${YTGRAB_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-archive.txt}"
+        mkdir -p "$(dirname "$archive")"   # make sure the dir exists first
+
+        # --- format selection -------------------------------------------------
+        # yt-dlp's own selector language, tried left to right ('/' = "or else"):
+        #   bv*[height<=N][vcodec^=avc1]+ba[ext=m4a]  ideal: h.264 video + aac audio
+        #                                             (plays everywhere, no transcode
+        #                                             in jellyfin / ersatztv)
+        #   /bv*[height<=N]+ba                        any video <=ceiling + any audio
+        #   /b[height<=N]                             best pre-muxed stream <=ceiling
+        #   /b                                        last resort: best anything
+        # [height<=N] is a numeric comparison, so 480 can never match inside 1080.
+        local fmt="bv*[height<=${res}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${res}]+ba/b[height<=${res}]/b"
+
+        # --- the grab ---------------------------------------------------------
+        # built as an array: each element is exactly one argument (spaces and
+        # all), and unlike a backslash-continued command, every line can carry
+        # its own comment.
+        local -a ytdlp_opts=(
+            -f "$fmt"                            # selector from above
+            --cookies-from-browser "$browser"    # single value: browser+keyring
+            --download-archive "$archive"        # skip ids we already have
+
+            # subtitles: real uploaded subs only, any english variant.
+            # auto-captions are skipped — they're usually rubbish on old tapes.
+            --write-subs --no-write-auto-subs
+            --sub-lang "en.*"
+
+            # sidecars: the uploader's description often holds the real air date
+            # and context for archive uploads, so keep their cataloging.
+            --write-info-json
+            --write-thumbnail
+
+            # politeness: jittered sleeps look less robotic than a fixed delay,
+            # which matters once you start looping over lots of ids.
+            --sleep-requests 1.5                 # between metadata/api calls
+            --sleep-interval 5                   # min random pause per download
+            --max-sleep-interval 15              # max random pause per download
+
+            # filename: title [YYYY-MM-DD - id].ext
+            -o "$outdir/%(title)s [%(upload_date>%Y-%m-%d)s - %(id)s].%(ext)s"
+        )
+
+        # "--" ends option parsing. the url here always starts with https:// so
+        # it's belt-and-braces, but it means nothing after this point can ever be
+        # mistaken for a flag if this function grows to take raw input later.
+        yt-dlp "${ytdlp_opts[@]}" -- "$url"
     }
 fi
 
