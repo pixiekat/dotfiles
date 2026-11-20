@@ -21,6 +21,18 @@ _pixiekat_resolve_dotfiles_dir() {
   echo "$dotfiles_dir"
 }
 
+# epgfind - search several iptv-org sites by channel NAME.
+# Usage:  pixiekat-epgfind "bbc one|itv"
+# To add a site, just add its name to the list. No backslashes to break.
+pixiekat-epgfind() {
+    local sites="freeview.co.uk tvguide.com tvpassport.com i.mjh.nz pluto.tv plex.tv xumo.tv distro.tv"
+    docker run --rm --entrypoint sh ghcr.io/iptv-org/epg:master -c "
+        for site in $sites; do
+            grep -iE '>(${1})[^<]*<' /epg/sites/\$site/*.channels.xml
+        done"
+}
+
+
 _pixiekat_resolve_dotfiles_private_dir() {
   # return the path to the dotfiles-private directory
   # if ~/webdev/projects exists then we assume we're on a local machine and want to clone to ~/webdev/projects/codeberg/pixiekat/dotfiles-private to keep it separate from the home directory and avoid accidentally messing with it, but if that path doesn't exist we assume we're on the server and clone directly to ~/dotfiles-private
@@ -352,6 +364,7 @@ pixiekat-dotfiles-rename-master-branch() {
 pixiekat-dotfiles-set-permissions-on-media-folders() {
     local -a media_paths=(
         "/mnt/storage/media/libraries/films"
+        "/mnt/storage/media/libraries/holiday_films"
         "/mnt/storage/media/libraries/tv_shows"
         "/mnt/ata-TOSHIBA_DT01ACA200_96FA2MUAS/Media/TV Series"
         "/mnt/ata-TOSHIBA_DT01ACA200_96FA2MUAS/Media/Movies"
