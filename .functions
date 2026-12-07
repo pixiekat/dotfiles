@@ -45,17 +45,39 @@ _pixiekat_resolve_dotfiles_private_dir() {
   echo "$dotfiles_private_dir"
 }
 
-# helper function to resolve php version and doctrine command for the doctrine aliases
+#######################################################################
+# _pixiekat_doctrine_preflight -- shared checks for the doctrine helpers.
+#
+# usage: _pixiekat_doctrine_preflight <caller_name> [php_command|--help]
+#
+# @param  $1  name of the calling function, used in the usage text
+# @param  $2  optional php binary the caller was given (e.g. php8.3), or
+#             --help / --usage. empty = the default `php` on $PATH.
+# @return 0 = good to go; 1 = help was shown, php not found, or we're
+#         not in a Symfony project (callers do `|| return 1`)
+#
+# changelog:
+#   - fixed: the php check read $3, which no caller ever passed, so the
+#     php you asked for was never actually checked. the args are now
+#     (caller, php) and the check uses the php you gave.
+#   - fixed: callers passed "doctrine-force" etc. as the name, so the
+#     usage text showed a command that doesn't exist.
+#######################################################################
 _pixiekat_doctrine_preflight() {
-  # if --help or --usage is passed, show usage and exit
-  if [[ "$1" == "--help" || "$1" == "--usage" ]]; then
-    echo "Usage: $2 [php_command]"
-    echo "Example: $2 php8.3"
-    return 1  # use 1 so callers can check with || return 0
+  local caller="$1"
+  local php_cmd="${2:-php}"
+
+  # --help / --usage: show usage. returns 1 so the caller stops there.
+  if [[ "$php_cmd" == "--help" || "$php_cmd" == "--usage" ]]; then
+    echo "Usage: $caller [php_command]"
+    echo "Example: $caller php8.3"
+    return 1
   fi
-  # validate the php command exists before running
-  if [ ! -x "$(command -v ${3:-$(command -v php)})" ]; then
-    echo "PHP command not found: $3"
+
+  # validate the php command exists before running. `command -v` exits 0
+  # if it finds a command by that name; no subshell needed.
+  if ! command -v "$php_cmd" >/dev/null 2>&1; then
+    echo "PHP command not found: $php_cmd" >&2
     return 1
   fi
   # check we're in a symfony project
@@ -84,7 +106,7 @@ pixiekat-add-vpn-exclusion() {
 
 # doctrine functions
 pixiekat-doctrine-dump-sql() {
-  _pixiekat_doctrine_preflight "$1" "doctrine-dump-sql" || return 1
+  _pixiekat_doctrine_preflight "pixiekat-doctrine-dump-sql" "$1" || return 1
 
   # get the current cli php version as a local which which php
   local default_php_cmd=$(which php)
@@ -97,7 +119,7 @@ pixiekat-doctrine-dump-sql() {
 }
 
 pixiekat-doctrine-force() {
-  _pixiekat_doctrine_preflight "$1" "doctrine-force" || return 1
+  _pixiekat_doctrine_preflight "pixiekat-doctrine-force" "$1" || return 1
 
   # get the current cli php version as a local which which php
   local default_php_cmd=$(which php)
@@ -657,23 +679,40 @@ pixiekat-ytgrab-archive-cut() {
     return 0
 }
 
-# dotfiles installation and updates
+#######################################################################
+# pixiekat-dotfiles-init -- first-time setup on a new box: clone the
+# repo, pull its submodules, then run the installer to symlink it all.
+#
+# where it clones is decided by _pixiekat_resolve_dotfiles_dir (DRY:
+# one place owns the "local machine vs server" rule).
+#
+# @return 0 on success; 1 if it's already cloned or any step failed
+# @see    bin/install-dotfiles.sh (the installer this hands off to)
+#
+# changelog:
+#   - fixed: ran "$dotfiles_dir/install.sh", which doesn't exist. the
+#     installer is bin/install-dotfiles.sh, so a fresh box cloned fine
+#     and then fell over at the very last step.
+#   - changed: reuses _pixiekat_resolve_dotfiles_dir instead of a copy
+#     of its logic, and `dotfiles_dir` is now local (it used to leak
+#     into your shell as a global).
+#   - changed: git -C instead of cd, so your terminal stays where it
+#     was, and each step stops the chain if it fails.
+#######################################################################
 pixiekat-dotfiles-init() {
-  # if ~/webdev/projects exists then we assume we're on a local machine and want to clone to ~/webdev/projects/codeberg/pixiekat/dotfiles to keep it separate from the home directory and avoid accidentally messing with it, but if that path doesn't exist we assume we're on the server and clone directly to ~/dotfiles
-  if [ -d "$HOME/webdev/projects" ]; then
-    dotfiles_dir="$HOME/webdev/projects/codeberg/pixiekat/dotfiles"
-  else
-    dotfiles_dir="$HOME/dotfiles"
-  fi
+  local dotfiles_dir
+  dotfiles_dir="$(_pixiekat_resolve_dotfiles_dir)"
 
   if [ -d "$dotfiles_dir" ]; then
-    echo "dotfiles already exists, aborting!"
+    echo "dotfiles already exists at $dotfiles_dir, aborting!" >&2
     return 1
   fi
-  git clone https://codeberg.org/pixiekat/dotfiles "$dotfiles_dir"
-  cd "$dotfiles_dir"
-  git submodule update --init --recursive
-  "$dotfiles_dir/install.sh"
+
+  # && chain: if the clone fails, don't try submodules or the installer.
+  # git -C <dir> runs git as if you'd cd'd there, without moving you.
+  git clone https://codeberg.org/pixiekat/dotfiles "$dotfiles_dir" \
+    && git -C "$dotfiles_dir" submodule update --init --recursive \
+    && "$dotfiles_dir/bin/install-dotfiles.sh"
 }
 
 pixiekat-dotfiles-update() {
@@ -827,23 +866,46 @@ pixiekat-dotfiles-set-permissions-on-media-folders() {
     fi
 }
 
+#######################################################################
+# winget -- "install winget" on linux. it does not go well for you.
+#
+# prints a distro-specific roast forever. Ctrl-C is ignored on purpose
+# (that's the bit); escape with Ctrl-\ (SIGQUIT) or close the tab.
+# hannah montana linux gets let off after one line, obviously.
+#
+# @return 1 (only ever reached on hannah montana linux)
+#
+# changelog:
+#   - fixed: used ${desc,,} to lowercase, which is bash-only. zsh died
+#     with "bad substitution" before the joke could even start. now uses
+#     tr, which works in both.
+#   - fixed: `trap '' SIGINT EXIT` set in a function changes the trap for
+#     your WHOLE shell, so after one run Ctrl-C was dead in that terminal
+#     for good. the loop now runs in a ( subshell ), so the trap dies
+#     with it and your real shell is untouched.
+#   - fixed: sourcing /etc/os-release dumped ID, NAME, VERSION etc. into
+#     your shell, and distro/desc/msg were globals. now local, and the
+#     os-release read happens in a subshell (same trick as default.zsh).
+#######################################################################
 winget() {
+    local distro desc msg
+
     distro=$(grep -sm1 '^DISTRIB_ID=' /etc/*-release | cut -d= -f2 | tr '[:upper:]' '[:lower:]')
 
-    # fallback for distros that don't use lsb-release
+    # fallback for distros that don't use lsb-release.
+    # the $( ) is a subshell, so the variables os-release sets don't leak.
     if [[ -z "$distro" && -f /etc/os-release ]]; then
-        . /etc/os-release
-        distro=$(echo "$ID" | tr '[:upper:]' '[:lower:]')
+        distro=$(. /etc/os-release && printf '%s' "$ID" | tr '[:upper:]' '[:lower:]')
     fi
 
-    # ID is ubuntu, so sniff the description string instead
-    desc=$(grep -sm1 '^DISTRIB_DESCRIPTION=' /etc/lsb-release | cut -d= -f2- | tr -d '"')
-    case "${desc,,}" in
+    # ID is ubuntu, so sniff the description string instead.
+    # lowercased with tr (works in bash AND zsh), so the patterns below
+    # can be all lowercase.
+    desc=$(grep -sm1 '^DISTRIB_DESCRIPTION=' /etc/lsb-release | cut -d= -f2- | tr -d '"' | tr '[:upper:]' '[:lower:]')
+    case "$desc" in
         *"hannah montana"*) distro=hannahmontana ;;
         *uwuntu*)           distro=uwuntu ;;
     esac
-
-    trap '' SIGINT EXIT
 
     case "$distro" in
         arch)           msg="i use arch btw" ;;
@@ -866,14 +928,20 @@ winget() {
         *)              msg="are you mad microsoft on ${distro}??" ;;
     esac
 
-    while true; do
-        echo "${msg}"
+    # the ( ) subshell is a separate process: the trap, and the endless
+    # loop, both live and die in there. `exit` leaves the subshell, and
+    # its exit status becomes the function's return value.
+    (
+        trap '' INT     # '' = ignore Ctrl-C (portable name: INT, not SIGINT)
+        while true; do
+            echo "${msg}"
 
-        if [[ $distro == "hannahmontana" ]]; then
-            return 1
-        fi
-        sleep 0.5
-    done
+            if [[ $distro == "hannahmontana" ]]; then
+                exit 1
+            fi
+            sleep 0.5
+        done
+    )
 }
 
 # ---------------------------------------------------------------------------
@@ -885,16 +953,23 @@ winget() {
 # ---------------------------------------------------------------------------
 
 # Internal helper: returns 0 (true) if a `claude` executable is on $PATH.
-# $+commands[name] is zsh-native: it is 1 if `name` is in the command hash
-# table (real executables only, not aliases or functions), otherwise 0.
+#
+# Portable (bash + zsh), since ~/.profile sources this file in both.
+# `command -v` alone would also say yes to an alias or function called
+# claude (it prints "alias claude=..." for those), so we test that what it
+# printed is an executable FILE with -x.
+#
+# changelog:
+#   - changed: was (( $+commands[claude] )), which is zsh-only and always
+#     false/broken in bash.
 _pixiekat-claude-installed() {
-    (( $+commands[claude] ))
+    [ -x "$(command -v claude 2>/dev/null)" ]
 }
 
 pixiekat-claude-install() {
     # Nothing to do if it's already here.
     if _pixiekat-claude-installed; then
-        echo "Claude CLI is already installed at: ${commands[claude]}"
+        echo "Claude CLI is already installed at: $(command -v claude)"
         return 0
     fi
 
@@ -908,15 +983,17 @@ pixiekat-claude-install() {
     echo "Installing Claude CLI..."
 
     # pipefail makes the pipeline fail if *curl* fails (bad network, 404),
-    # not just bash. `setopt localoptions` scopes it to this function.
-    setopt localoptions pipefail
-    curl -fsSL https://claude.ai/install.sh | bash || {
+    # not just bash. It's set inside a ( subshell ) so it can't leak into
+    # your interactive shell. That works in bash AND zsh, unlike zsh's
+    # `setopt localoptions`, which this used before.
+    ( set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash ) || {
         echo "Install failed." >&2
         return 1
     }
 
-    # Tell zsh to rescan $PATH so `claude` is found right away.
-    rehash
+    # Tell the shell to rescan $PATH so `claude` is found right away.
+    # hash -r works in both shells (zsh's `rehash` is zsh-only).
+    hash -r
 }
 
 pixiekat-claude-uninstall() {
@@ -942,8 +1019,9 @@ pixiekat-claude-uninstall() {
     rm -rf ~/.claude                # settings, history, project data
     rm -f  ~/.claude.json           # global config/state file
 
-    # Forget the now-deleted binary from zsh's command hash table.
-    rehash
+    # Forget the now-deleted binary from the shell's command hash table.
+    # hash -r = portable bash/zsh version of zsh's `rehash`.
+    hash -r
 }
 
 # Clone like normal, then set fileMode false in the new repo.

@@ -225,17 +225,37 @@ if [ -d "$HOME/.nvm" ]; then
     [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
 fi
 
-# function to nuclear reset zoom folder
+#######################################################################
+# _zoom_reset -- nuclear option: wipe ALL of Zoom's local data.
+#
+# Asks y/N first; anything but y/Y cancels.
+#
+# read -q is zsh's built-in yes/no prompt: it reads ONE key, stores
+# "y" or "n" in the variable, and returns 0 only for y/Y. The
+# "REPLY?text" form means "store in REPLY, show 'text' as the prompt".
+# It doesn't print a newline after the key, hence the bare `echo`s.
+#
+# The directory is removed and recreated whole, instead of `rm -rf dir/*`.
+# In zsh a glob that matches nothing (empty dir) is an error
+# ("no matches found"), and `*` skips hidden dotfiles anyway.
+#
+# @return 0 if reset, 1 if cancelled
+# @see    man zshbuiltins (search for "read")
+#
+# changelog:
+#   - fixed: used bash's `read -n 1`. in zsh -n means something else, so
+#     REPLY stayed empty and it ALWAYS said "cancelled".
+#######################################################################
 _zoom_reset() {
-    echo -n "Are you sure you want to reset all Zoom data? This cannot be undone. (y/N) "
-    read -n 1 REPLY
-    echo # move to a new line after the user input
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
-        rm -rf ~/.zoom/data/*
+    if read -q "REPLY?Are you sure you want to reset all Zoom data? This cannot be undone. (y/N) "; then
+        echo
+        rm -rf ~/.zoom/data
         mkdir -p ~/.zoom/data
         echo "Zoom data has been reset."
     else
+        echo
         echo "Zoom reset cancelled."
+        return 1
     fi
 }
 

@@ -177,7 +177,19 @@ alias twitter="echo fuck elon musk"
 
 # check if command iptables exists and returns something
 if [ -x /usr/sbin/iptables ]; then
-    alias iptables-view-jails='sudo iptables -L -n -v | awk "/^Chain f2b-/{p=1} /^Chain ts-/{p=0} p"'
+    # Print ONLY the fail2ban chains (f2b-*), however the chains are ordered.
+    #
+    # How the awk works: `p` is a print on/off switch. Every "Chain ..." header
+    # re-decides it: p = 1 if this header starts with "Chain f2b-", else 0.
+    # The bare `p` pattern then prints each line while the switch is on, so a
+    # chain's rules are printed only if its header was an f2b- one.
+    #
+    # @see https://www.gnu.org/software/gawk/manual/gawk.html#Regexp-Usage
+    # changelog:
+    #   - fixed: the old version switched printing off only at a "ts-" chain
+    #     (Tailscale). on a box with no Tailscale it carried on printing
+    #     DOCKER and every chain after the first f2b- one.
+    alias iptables-view-jails='sudo iptables -L -n -v | awk "/^Chain /{p = /^Chain f2b-/} p"'
     alias iptables-view-ports='sudo iptables -L INPUT -n -v --line-numbers | grep f2b'
 fi
 
@@ -263,16 +275,24 @@ jail-roll-call() {
     echo
     echo "=== ipset jails ==="
 
-    local set
-    for set in ${(f)sets}; do      # zsh: (f) splits the list on newlines
+    # Declare locals ONCE, outside the loop. In zsh, running `local count`
+    # again on a variable that already exists (2nd time round the loop)
+    # PRINTS it ("count=42") instead of quietly re-declaring it.
+    local set count
+
+    # Portable line-by-line loop: works in bash AND zsh. (The old
+    # ${(f)sets} split is zsh-only, and this file is sourced by bash too
+    # via ~/.profile.) IFS= keeps leading/trailing spaces; -r keeps
+    # backslashes literal. <<< feeds the string in as stdin.
+    while IFS= read -r set; do
         if (( verbose )); then
             # Full listing: header plus every member
             echo
             sudo ipset list "$set"
         else
-            local count
+            # -t = terse: header only, no member list, so it's quick
             count=$(sudo ipset list -t "$set" | awk -F': ' '/^Number of entries/ {print $2}')
             printf '%-30s %6s inmates\n' "$set" "$count"
         fi
-    done
+    done <<< "$sets"
 }
