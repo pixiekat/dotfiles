@@ -1,15 +1,3 @@
-_pixiekat_resolve_dotfiles_dir() {
-  # return the path to the dotfiles directory
-  # if ~/webdev/projects exists then we assume we're on a local machine and want to clone to ~/webdev/projects/codeberg/pixiekat/dotfiles to keep it separate from the home directory and avoid accidentally messing with it, but if that path doesn't exist we assume we're on the server and clone directly to ~/dotfiles
-  if [ -d "$HOME/webdev/projects" ]; then
-    dotfiles_dir="$HOME/webdev/projects/codeberg/pixiekat/dotfiles"
-  else
-    dotfiles_dir="$HOME/dotfiles"
-  fi
-  echo "Resolved dotfiles directory: $dotfiles_dir" >&2
-  echo "$dotfiles_dir"
-}
-
 #######################################################################
 # pixiekat-epgfind -- search several iptv-org sites by channel NAME.
 #
@@ -48,18 +36,6 @@ pixiekat-epgfind() {
         done'
 }
 
-
-_pixiekat_resolve_dotfiles_private_dir() {
-  # return the path to the dotfiles-private directory
-  # if ~/webdev/projects exists then we assume we're on a local machine and want to clone to ~/webdev/projects/codeberg/pixiekat/dotfiles-private to keep it separate from the home directory and avoid accidentally messing with it, but if that path doesn't exist we assume we're on the server and clone directly to ~/dotfiles-private
-  if [ -d "$HOME/webdev/projects" ]; then
-    dotfiles_private_dir="$HOME/webdev/projects/codeberg/pixiekat/dotfiles-private"
-  else
-    dotfiles_private_dir="$HOME/dotfiles-private"
-  fi
-  echo "Resolved dotfiles-private directory: $dotfiles_private_dir" >&2
-  echo "$dotfiles_private_dir"
-}
 
 #######################################################################
 # _pixiekat_doctrine_preflight -- shared checks for the doctrine helpers.
@@ -165,31 +141,43 @@ pixiekat-add-vpn-exclusion() {
   echo "Added $domain to VPN exclusions."
 }
 
-# doctrine functions
-pixiekat-doctrine-dump-sql() {
-  _pixiekat_doctrine_preflight "pixiekat-doctrine-dump-sql" "$1" || return 1
-
-  # get the current cli php version as a local which which php
-  local default_php_cmd=$(which php)
-
-  # use the current cli php by default unless argument is provided
-  local php_cmd="${1:-$default_php_cmd}"
-
-  # run the doctrine force command with the specified or default php command
-  $php_cmd bin/console doctrine:schema:update --complete --dump-sql
+#######################################################################
+# _pixiekat_doctrine_run -- the shared body of the doctrine helpers.
+#
+# usage: _pixiekat_doctrine_run <caller_name> [php_command] -- <schema:update args...>
+#
+# Runs the preflight checks, then
+#   <php> bin/console doctrine:schema:update <args>
+# with the php you asked for, or the default `php` on PATH.
+#
+# @param  $1  name of the calling function (for usage/error text)
+# @param  $2  php binary (e.g. php8.3), --help, or "" for the default
+# @param  $@  after those two: the doctrine:schema:update options
+# @return the console command's exit status; 1 if preflight failed
+#
+# changelog:
+#   - added: the two doctrine helpers were copy-pasted bodies differing
+#     only in their options (DRY).
+#   - fixed: "$php_cmd" is now quoted, and no `which php` subshell; `php`
+#     is simply looked up on PATH when it runs.
+#######################################################################
+_pixiekat_doctrine_run() {
+  local caller="$1" php_cmd="$2"
+  shift 2
+  _pixiekat_doctrine_preflight "$caller" "$php_cmd" || return 1
+  "${php_cmd:-php}" bin/console doctrine:schema:update "$@"
 }
 
+# show the SQL a schema update WOULD run, without running it.
+# usage: pixiekat-doctrine-dump-sql [php_command]
+pixiekat-doctrine-dump-sql() {
+  _pixiekat_doctrine_run pixiekat-doctrine-dump-sql "$1" --complete --dump-sql
+}
+
+# apply the schema update straight to the database (no migration file).
+# usage: pixiekat-doctrine-force [php_command]
 pixiekat-doctrine-force() {
-  _pixiekat_doctrine_preflight "pixiekat-doctrine-force" "$1" || return 1
-
-  # get the current cli php version as a local which which php
-  local default_php_cmd=$(which php)
-
-  # use the current cli php by default unless argument is provided
-  local php_cmd="${1:-$default_php_cmd}"
-
-  # run the doctrine force command with the specified or default php command
-  $php_cmd bin/console doctrine:schema:update --force
+  _pixiekat_doctrine_run pixiekat-doctrine-force "$1" --force
 }
 
 #######################################################################
@@ -1037,8 +1025,7 @@ pixiekat-ytgrab-archive-cut() {
 # pixiekat-dotfiles-init -- first-time setup on a new box: clone the
 # repo, pull its submodules, then run the installer to symlink it all.
 #
-# where it clones is decided by _pixiekat_resolve_dotfiles_dir (DRY:
-# one place owns the "local machine vs server" rule).
+# where it clones: $DOTFILES_DIR, decided once in ~/.profile.
 #
 # @return 0 on success; 1 if it's already cloned or any step failed
 # @see    bin/install-dotfiles.sh (the installer this hands off to)
@@ -1047,71 +1034,81 @@ pixiekat-ytgrab-archive-cut() {
 #   - fixed: ran "$dotfiles_dir/install.sh", which doesn't exist. the
 #     installer is bin/install-dotfiles.sh, so a fresh box cloned fine
 #     and then fell over at the very last step.
-#   - changed: reuses _pixiekat_resolve_dotfiles_dir instead of a copy
-#     of its logic, and `dotfiles_dir` is now local (it used to leak
-#     into your shell as a global).
+#   - changed: uses $DOTFILES_DIR from ~/.profile (the old
+#     _pixiekat_resolve_dotfiles_dir helper is gone).
 #   - changed: git -C instead of cd, so your terminal stays where it
 #     was, and each step stops the chain if it fails.
 #######################################################################
 pixiekat-dotfiles-init() {
-  local dotfiles_dir
-  dotfiles_dir="$(_pixiekat_resolve_dotfiles_dir)"
+  _pixiekat_need_dotfiles_dir || return 1
 
-  if [ -d "$dotfiles_dir" ]; then
-    echo "dotfiles already exists at $dotfiles_dir, aborting!" >&2
+  if [ -d "$DOTFILES_DIR" ]; then
+    echo "dotfiles already exists at $DOTFILES_DIR, aborting!" >&2
     return 1
   fi
 
   # && chain: if the clone fails, don't try submodules or the installer.
   # git -C <dir> runs git as if you'd cd'd there, without moving you.
-  git clone https://codeberg.org/pixiekat/dotfiles "$dotfiles_dir" \
-    && git -C "$dotfiles_dir" submodule update --init --recursive \
-    && "$dotfiles_dir/bin/install-dotfiles.sh"
+  git clone https://codeberg.org/pixiekat/dotfiles "$DOTFILES_DIR" \
+    && git -C "$DOTFILES_DIR" submodule update --init --recursive \
+    && "$DOTFILES_DIR/bin/install-dotfiles.sh"
 }
 
-pixiekat-dotfiles-update() {
-  # save the current directory so we can return to it later
-  local current_dir=$(pwd)
-
-  cd "$(_pixiekat_resolve_dotfiles_dir)"
-  echo "Updating dotfiles..."
-  git pull
-
-  local dotfiles_private_dir="$(_pixiekat_resolve_dotfiles_private_dir)"
-  if [ -d "$dotfiles_private_dir" ]; then
-    cd "$dotfiles_private_dir"
-    echo "Updating dotfiles-private..."
-    git pull
+#######################################################################
+# _pixiekat_need_dotfiles_dir -- guard for the pixiekat-dotfiles-* helpers.
+#
+# DOTFILES_DIR is set and exported by ~/.profile. If it's empty, this
+# shell never read .profile (rare: a bash started with --noprofile, or
+# an odd terminal), so say how to fix it instead of running git in the
+# wrong folder.
+#
+# @return 0 if DOTFILES_DIR is set, 1 (with a hint) if not
+#######################################################################
+_pixiekat_need_dotfiles_dir() {
+  if [ -z "$DOTFILES_DIR" ]; then
+    echo "DOTFILES_DIR isn't set; run '. ~/.profile' (or open a new login shell) first." >&2
+    return 1
   fi
-
-  # return to the original directory
-  cd "$current_dir"
 }
 
+#######################################################################
+# pixiekat-dotfiles-update -- git pull the dotfiles repo, and
+# dotfiles-private too if it's on this box.
+#
+# changelog:
+#   - changed: git -C instead of cd-then-cd-back. the old version also
+#     left you stranded in the repo if a pull failed halfway.
+#######################################################################
+pixiekat-dotfiles-update() {
+  _pixiekat_need_dotfiles_dir || return 1
+
+  echo "Updating dotfiles..."
+  git -C "$DOTFILES_DIR" pull || return 1
+
+  if [ -d "$DOTFILES_PRIVATE_DIR" ]; then
+    echo "Updating dotfiles-private..."
+    git -C "$DOTFILES_PRIVATE_DIR" pull
+  fi
+}
+
+# pull every submodule (btop themes, you-should-use) to the commit the
+# repo has pinned. (git -C: your terminal stays where it is.)
 pixiekat-dotfiles-submodule-update() {
-  # save the current directory so we can return to it later
-  local current_dir=$(pwd)
-
-  cd "$(_pixiekat_resolve_dotfiles_dir)"
-  git submodule update --init --recursive
-
-  # return to the original directory
-  cd "$current_dir"
+  _pixiekat_need_dotfiles_dir || return 1
+  git -C "$DOTFILES_DIR" submodule update --init --recursive
 }
 
+# (re-)run the installer: symlinks everything into $HOME. "$@" passes
+# options on, e.g.  pixiekat-dotfiles-link --dry-run
 pixiekat-dotfiles-link() {
-  $(_pixiekat_resolve_dotfiles_dir)/bin/install-dotfiles.sh
+  _pixiekat_need_dotfiles_dir || return 1
+  "$DOTFILES_DIR/bin/install-dotfiles.sh" "$@"
 }
 
+# one-off: rename an old clone's master branch to main.
 pixiekat-dotfiles-rename-master-branch() {
-    # save the current directory so we can return to it later
-    local current_dir=$(pwd)
-
-    cd "$(_pixiekat_resolve_dotfiles_dir)"
-    git branch -m master main
-
-    # return to the original directory
-    cd "$current_dir"
+  _pixiekat_need_dotfiles_dir || return 1
+  git -C "$DOTFILES_DIR" branch -m master main
 }
 
 # Ensure the media group (which includes jellyfin) can read/write/execute in the

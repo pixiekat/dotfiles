@@ -29,31 +29,29 @@ error()   { echo "[ERROR] $*" >&2; }
 
 # -- Configuration ----------------------------------------------------------
 
-# Use webdev/projects/codeberg/pixiekat/dotfiles as the source of truth for where the dotfiles are located.
-# else check to see $HOME/dotfiles else fail with an error message asking the user to clone their dotfiles
-# repo to one of those locations.
-if [ -d "$HOME/webdev/projects/codeberg/pixiekat/dotfiles" ]; then
-    DOTFILES_DIR="$HOME/webdev/projects/codeberg/pixiekat/dotfiles"
-    info "Using dotfiles directory: $DOTFILES_DIR"
-elif [ -d "$HOME/dotfiles" ]; then
-    DOTFILES_DIR="$HOME/dotfiles"
-    info "Using dotfiles directory: $DOTFILES_DIR"
-else
-    echo "Error: Dotfiles directory not found at $HOME/webdev/projects/codeberg/pixiekat/dotfiles"
-    echo "Please clone your dotfiles repo there first, then re-run this script."
+# Where is the repo? Wherever THIS script lives: it's <repo>/bin/, so the
+# repo is one folder up. No hard-coded path to keep in step, and it works
+# from any clone location.
+#   ${BASH_SOURCE[0]}  this script's path (as it was called)
+#   dirname            its folder (<repo>/bin)
+#   cd .. && pwd -P    up one, printed as a real absolute path (-P
+#                      resolves symlinks, so the links we make are clean)
+DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || {
+    error "Couldn't work out the dotfiles directory from this script's location."
     exit 1
-fi
+}
+info "Using dotfiles directory: $DOTFILES_DIR"
 
-# Do the same but set DOTFILES_PRIVATE_DIR to the dotfiles-private directory if it exists, else set it to empty string
-if [ -d "$HOME/webdev/projects/codeberg/pixiekat/dotfiles-private" ]; then
-    DOTFILES_PRIVATE_DIR="$HOME/webdev/projects/codeberg/pixiekat/dotfiles-private"
+# dotfiles-private: the DOTFILES_PRIVATE_DIR that ~/.profile exports, if
+# it's really there, else the usual sibling clone (<repo>-private), else
+# carry on without it.
+if [[ -n "${DOTFILES_PRIVATE_DIR:-}" && -d "$DOTFILES_PRIVATE_DIR" ]]; then
     info "Using dotfiles-private directory: $DOTFILES_PRIVATE_DIR"
-elif [ -d "$HOME/dotfiles-private" ]; then
-    DOTFILES_PRIVATE_DIR="$HOME/dotfiles-private"
+elif [[ -d "$DOTFILES_DIR-private" ]]; then
+    DOTFILES_PRIVATE_DIR="$DOTFILES_DIR-private"
     info "Using dotfiles-private directory: $DOTFILES_PRIVATE_DIR"
 else
-    info "Error: Dotfiles-private directory not found at $HOME/webdev/projects/codeberg/pixiekat/dotfiles-private"
-    info "Continuing without dotfiles-private directory."
+    info "No dotfiles-private directory found; continuing without it."
     DOTFILES_PRIVATE_DIR=""
 fi
 
@@ -115,6 +113,7 @@ DOTFILES=(
     .local/bin/toggle-rustdesk.sh
     .local/bin/git-check-large-files.sh
     .local/bin/wow-sync.sh
+    .local/bin/git-cc
     .local/share/konsole/Katy.profile
     .local/share/konsole/Katherine.profile
     .local/share/konsole/CampbellPowershell.colorscheme
@@ -351,8 +350,17 @@ for file in "${DOTFILES[@]}"; do
     # Executable check: stays outside the case because it looks at the
     # file's CONTENTS (the shebang), not just its name, and it can apply
     # to any file regardless of which hook above matched.
+    #
+    # Only for files in a bin/ folder (~/.local/bin, the repo's bin/):
+    # those are the ones you RUN. Everything else here (helpers.sh, zsh
+    # profiles, omz plugins) is SOURCED, which never needs +x.
+    #
+    # changelog:
+    #   - fixed: used to mark any shell-ish file executable, wherever it
+    #     was. that flipped you-should-use.plugin.zsh to 755, which made
+    #     the submodule show as modified ("dirty") in git status.
     # ------------------------------------------------------------------
-    if [[ "$src" == *.sh || "$first_line" =~ ^\#!.*(bash|sh|zsh|ksh) ]]; then
+    if [[ "$src" == */bin/* ]] && [[ "$src" == *.sh || "$first_line" =~ ^\#!.*(bash|sh|zsh|ksh) ]]; then
         if [[ "$IS_DRY_RUN" == "True" ]]; then
             info "[DRY RUN] Would mark executable: $src"
         else

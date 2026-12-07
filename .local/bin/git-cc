@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+#######################################################################
+# git-cc -- commit with a Conventional Commits style message.
+#
+#   git cc feat add the thing                 -> "feat: add the thing"
+#   git cc fix -s ytgrab handle short ids     -> "fix(ytgrab): handle short ids"
+#   git cc refactor -a -s api drop v1         -> "refactor(api)!: drop v1"
+#   git feat add the thing                    (short aliases in ~/.gitconfig)
+#   git cc docs fix typo -- --amend           (anything after -- goes to git commit)
+#
+# Because it's called git-cc and lives on PATH (~/.local/bin), git runs it
+# for `git cc` all by itself: any `git-<name>` program becomes `git <name>`.
+# The one-word aliases in ~/.gitconfig (feat, fix, docs...) are one-liners
+# that call this, so the logic exists ONCE instead of 12 times.
+#
+# usage: git cc <type> [-s|--scope SCOPE] [-a|--attention] message words... [-- git commit args]
+#
+# @param  type   build chore ci docs feat fix perf refactor revert style test wip
+# @param  -s     scope, shown in brackets: feat(scope): ...
+# @param  -a     "attention": adds ! for a breaking change: feat!: ...
+# @return git commit's exit status; 1 for bad usage
+# @see    https://www.conventionalcommits.org/en/v1.0.0/
+#
+# changelog:
+#   - added: replaces the same ~20-line function pasted into ~/.gitconfig
+#     12 times (one per type), left behind by omz's git-commit plugin.
+#     Same options and output, plus: a type check, a non-empty message
+#     check, and `--` to pass extra options (e.g. --amend) to git commit.
+#######################################################################
+
+usage() {
+    echo "usage: git cc <type> [-s|--scope SCOPE] [-a|--attention] message... [-- git commit args]" >&2
+    echo "types: build chore ci docs feat fix perf refactor revert style test wip" >&2
+}
+
+type="$1"
+case "$type" in
+    build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test|wip) shift ;;
+    -h|--help|"") usage; exit 1 ;;
+    *) echo "git cc: unknown type '$type'" >&2; usage; exit 1 ;;
+esac
+
+scope=""
+attention=""
+message=""
+extra=()      # options for git commit itself (after --)
+
+while (( $# > 0 )); do
+    case "$1" in
+        -s|--scope)
+            if [[ -z "$2" ]]; then
+                echo "git cc: missing scope after $1" >&2
+                exit 1
+            fi
+            scope="$2"
+            shift 2
+            ;;
+        -a|--attention)
+            attention="!"
+            shift
+            ;;
+        --)
+            shift
+            extra=("$@")   # everything left goes to git commit
+            break
+            ;;
+        *)
+            # ${message:+$message }  = add a space only if there's already
+            # something there, so words are joined with single spaces.
+            message="${message:+$message }$1"
+            shift
+            ;;
+    esac
+done
+
+if [[ -z "$message" ]]; then
+    echo "git cc: no commit message given" >&2
+    usage
+    exit 1
+fi
+
+# ${scope:+(${scope})}  = "(scope)" if a scope was given, else nothing
+exec git commit -m "${type}${scope:+(${scope})}${attention}: ${message}" "${extra[@]}"

@@ -51,37 +51,35 @@ if _has php; then
     alias pixiekat-switch-php='sudo update-alternatives --config php'
 fi
 
-# does composer exist? if so, add some aliases
-if _has composer; then
-    #does php 8.2 exist? if so, add some aliases
-    if _has php8.2; then
-        alias composer82='php8.2 /usr/local/bin/composer'
-        if _has acli; then
-            alias acli82='/usr/bin/php8.2 /usr/local/bin/acli'
-        fi
+###
+# composerNN / acliNN -- run composer or Acquia CLI under a specific PHP.
+#
+#   composer83 install    = php8.3 /path/to/composer install
+#   acli84 ...            = php8.4 /path/to/acli ...
+#
+# One loop instead of four copy-pasted blocks (DRY): to support a new PHP
+# version, add it to the list. An alias is only made if that phpX.Y is
+# installed AND composer/acli are.
+#
+# ${commands[x]} is zsh's own lookup table of programs on PATH: the full
+# path, instantly, with no subshell (this file is zsh-only, so that's fine).
+# It also replaces the hard-coded /usr/local/bin/composer and /usr/bin/phpX.Y,
+# which broke on any box that installed them somewhere else.
+# ${v//./} turns "8.3" into "83" for the alias name.
+#
+# changelog:
+#   - changed: loop instead of 4 copies; paths looked up, not hard-coded.
+###
+for _php_v in 8.2 8.3 8.4 8.5; do
+    _has "php$_php_v" || continue
+    if _has composer; then
+        alias "composer${_php_v//./}=php$_php_v ${commands[composer]}"
     fi
-    #does php 8.3 exist? if so, add some aliases
-    if _has php8.3; then
-        alias composer83='php8.3 /usr/local/bin/composer'
-        if _has acli; then
-            alias acli83='/usr/bin/php8.3 /usr/local/bin/acli'
-        fi
+    if _has acli; then
+        alias "acli${_php_v//./}=php$_php_v ${commands[acli]}"
     fi
-    #does php 8.4 exist? if so, add some aliases
-    if _has php8.4; then
-        alias composer84='php8.4 /usr/local/bin/composer'
-        if _has acli; then
-            alias acli84='/usr/bin/php8.4 /usr/local/bin/acli'
-        fi
-    fi
-    #does php 8.5 exist? if so, add some aliases
-    if _has php8.5; then
-        alias composer85='php8.5 /usr/local/bin/composer'
-        if _has acli; then
-            alias acli85='/usr/bin/php8.5 /usr/local/bin/acli'
-        fi
-    fi
-fi
+done
+unset _php_v
 
 # does docker exist?
 if _has docker; then
@@ -114,17 +112,38 @@ ollama   ollama
     alias pixiekat-dcdev='pixiekat-docker-compose-dev'
 fi
 
-alias restart-apache='sudo systemctl reload apache2'
-alias restart-php='sudo systemctl reload php8.3-fpm'
-
-alias start-apache='sudo systemctl start apache2'
-alias start-php='sudo systemctl start php8.3-fpm'
-
-alias status-apache='sudo systemctl status apache2'
-alias status-php='sudo systemctl status php8.3-fpm'
-
-alias stop-apache='sudo systemctl stop apache2'
-alias stop-php='sudo systemctl stop php8.3-fpm'
+###
+# start-/stop-/status-/restart- apache & php
+#
+#   restart-apache, start-php, status-php, stop-apache ...
+#
+# Which PHP-FPM? PIXIEKAT_PHP_FPM_VERSION, default 8.3. Override it per
+# box (e.g. in ~/.zshenv or before this loads) when a server runs another:
+#     export PIXIEKAT_PHP_FPM_VERSION=8.4
+#
+# NOTE: restart-* does a systemctl RELOAD (graceful: finishes in-flight
+# requests and re-reads config, without dropping connections), as before.
+# Use `sudo systemctl restart <unit>` when you really need a hard restart.
+#
+# `for a b in ...` is zsh: it takes the list two words at a time, so each
+# pass gets a short name AND its systemd unit.
+# service_exists skips a service this box doesn't have, so no aliases that
+# can only fail. (They used to be defined everywhere, unconditionally.)
+#
+# changelog:
+#   - changed: one loop instead of 8 aliases; PHP version is a variable
+#     instead of "php8.3-fpm" typed four times.
+#   - changed: only defined where the service exists.
+###
+PIXIEKAT_PHP_FPM_VERSION="${PIXIEKAT_PHP_FPM_VERSION:-8.3}"
+for _svc_short _svc_unit in apache apache2 php "php${PIXIEKAT_PHP_FPM_VERSION}-fpm"; do
+    service_exists "$_svc_unit" || continue
+    alias "start-$_svc_short=sudo systemctl start $_svc_unit"
+    alias "stop-$_svc_short=sudo systemctl stop $_svc_unit"
+    alias "status-$_svc_short=sudo systemctl status $_svc_unit"
+    alias "restart-$_svc_short=sudo systemctl reload $_svc_unit"
+done
+unset _svc_short _svc_unit
 
 # this should exist but we still want to check
 if [ -f /etc/hosts ]; then

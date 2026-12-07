@@ -15,9 +15,10 @@ fi
 
 # where did you put that finger?
 if _has finger; then
+    # (was defined twice; the second, $(whoami) version silently replaced
+    # this one. $USER is the same answer without running a command.)
     alias finger-me='finger $USER'
     alias who-the-fuck-is-that='finger'
-    alias finger-me='finger $(whoami)'
     alias buy-a-girl-a-drink-first='finger-me'
 fi
 

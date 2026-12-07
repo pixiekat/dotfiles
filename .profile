@@ -21,8 +21,34 @@ if [ -d "$HOME/bin" ]; then
     PATH="$HOME/bin:$PATH"
 fi
 
-if [ -d "$HOME/webdev/projects/codeberg/pixiekat/dotfiles/bin" ]; then
-    PATH="$HOME/webdev/projects/codeberg/pixiekat/dotfiles/bin:$PATH"
+#######################################################################
+# DOTFILES_DIR / DOTFILES_PRIVATE_DIR -- where the dotfiles repos live.
+#
+# The ONE place that decides it, exported so every shell, function and
+# script can just use "$DOTFILES_DIR" instead of re-deciding (the
+# path used to be typed out in five different files).
+#
+# The rule: a dev box (has ~/webdev/projects) keeps them under
+# ~/webdev/projects/codeberg/pixiekat/; a server keeps them in ~.
+# Set either variable yourself beforehand to override.
+#
+# Set even if the folder doesn't exist yet, because
+# pixiekat-dotfiles-init uses it as the place to clone INTO.
+#
+# @see pixiekat-dotfiles-* in ~/.functions
+#######################################################################
+if [ -d "$HOME/webdev/projects" ]; then
+    _dotfiles_base="$HOME/webdev/projects/codeberg/pixiekat"
+else
+    _dotfiles_base="$HOME"
+fi
+DOTFILES_DIR="${DOTFILES_DIR:-$_dotfiles_base/dotfiles}"
+DOTFILES_PRIVATE_DIR="${DOTFILES_PRIVATE_DIR:-$_dotfiles_base/dotfiles-private}"
+export DOTFILES_DIR DOTFILES_PRIVATE_DIR
+unset _dotfiles_base
+
+if [ -d "$DOTFILES_DIR/bin" ]; then
+    PATH="$DOTFILES_DIR/bin:$PATH"
 fi
 
 if [ -d "$HOME/.local/bin" ]; then
