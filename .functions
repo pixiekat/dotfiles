@@ -144,64 +144,163 @@ fi
 
 #######################################################################
 # pixiekat-ytgrab — grab a youtube video by id, capped at a sane SD
-# resolution, with sidecars for jellyfin / ersatztv archival work.
+# resolution, with sidecars for jellyfin / ersatztv archival work,
+# named to the Media Archive Vault convention:
+#
+#   <YYYY-MM-DD air date> <Title> [<source-tag>] [<upload date> - <video id>]
 #
 # why 480 default: NTSC broadcast was ~480 visible lines, so for archival /
 # broadcast-sourced material the source is usually <=480 anyway. capping here
 # means we take the best *real* stream at or under our ceiling instead of
 # downloading someone's baked-in upscale (bigger files, fake detail).
 #
-# usage: pixiekat-ytgrab <youtube_id> [max_height]
-#        pixiekat-ytgrab dQw4w9WgXcQ        # caps at 480
-#        pixiekat-ytgrab dQw4w9WgXcQ 360    # caps at 360
+# usage: pixiekat-ytgrab [options] <youtube_id> [max_height]
+#
+#   options (all optional, any order, before or after the id):
+#     -d, --date YYYY-MM-DD   air date at the FRONT of the name. use 00 for
+#                             unknown parts (1988-00-00). default 0000-00-00,
+#                             which sorts first and screams "fill me in".
+#     -t, --title "Title"     clean title instead of youtube's. default: the
+#                             video's own title (with smart quotes/dashes and
+#                             SMB-illegal characters cleaned up by yt-dlp).
+#     -s, --source TAG        source tag: off-air, rebroadcast, reconstruction,
+#                             compilation, fan-cam, <net>-master, radio-<call>.
+#                             default: yt-dlp (generic "came off youtube").
+#     -r, --res N             max height (same as the old 2nd positional arg).
+#     -a, --audio             audio only: grab the best m4a (usually itag 140,
+#                             aac ~128k) as-is, no re-encode. no subs. uses its
+#                             OWN download archive (see YTGRAB_AUDIO_ARCHIVE),
+#                             so an id you already grabbed as video isn't
+#                             skipped. any max height is ignored.
+#         --force             re-grab even if the id is in the download
+#                             archive, and overwrite existing files of the
+#                             same name. asks y/N first (lists any files
+#                             already there with that id); no prompt on a
+#                             dry run. long form only on purpose: -f means
+#                             "format" in yt-dlp itself, so it'd be confusing.
+#     -n, --dry-run           print the final filename and stop; downloads
+#                             nothing. use this to check naming first.
+#     -h, --help              this text.
+#
+#   examples:
+#     pixiekat-ytgrab LWABMG5DAQM                       # old behaviour, 480 cap
+#     pixiekat-ytgrab LWABMG5DAQM 360                   # old behaviour, 360 cap
+#     pixiekat-ytgrab -d 1985-12-25 -t "MTV Christmas Day" -s off-air XXXXXXXXXXX
+#     pixiekat-ytgrab -n -d 1987-08-28 -s wwe-master XXXXXXXXXXX   # check name only
+#     pixiekat-ytgrab -a -d 1993-06-23 -s nick-master 9T2d2FRh0BM  # audio only
+#     pixiekat-ytgrab --force -d 1975-09-00 CBTTGjBw0uQ            # re-grab
 #
 # @param  $1  youtube video id (11 chars: A-Z a-z 0-9 _ -)
 # @param  $2  optional max height in pixels (digits only, default 480)
-# @return yt-dlp's exit status (0 = grabbed or already in archive)
+# @return yt-dlp's exit status (0 = grabbed or already in archive), 1 on bad input
 #
 # @see https://github.com/yt-dlp/yt-dlp#format-selection
-# @see https://github.com/yt-dlp/yt-dlp#filesystem-options
+# @see https://github.com/yt-dlp/yt-dlp#output-template
+# @see https://github.com/yt-dlp/yt-dlp#modifying-metadata
 # @see https://mywiki.wooledge.org/BashGuide/Arrays
 #
 # changelog:
-#   - fixed: --cookies-from-browser was being given TWO values. the second
-#     ("vivaldi+kwallet6") fell through as a stray positional arg, which
-#     yt-dlp treats as a url to download. the keyring hint never reached the
-#     cookie option, hence the "could not be decrypted" warnings.
-#   - added: input validation for id and max_height (both get interpolated
-#     into strings yt-dlp parses, so we only let through what we expect).
-#   - changed: options built as an array so every flag carries its own
-#     comment and quoting stays safe.
+#   - added: --force to bypass the download archive and overwrite existing
+#     files, replacing the YTGRAB_ARCHIVE=/tmp/... workaround for re-grabs.
+#     asks for a y/N confirmation first, and refuses outright when there's
+#     no terminal to ask on.
+#   - added: -a/--audio for audio-only grabs (m4a, no re-encode), with a
+#     separate download archive so video and audio of the same id can
+#     both be grabbed. subtitles are now only requested in video mode.
+#   - added: -d/--date, -t/--title, -s/--source, -r/--res, -n/--dry-run so the
+#     output lands straight in the vault naming scheme. the old
+#     "<id> [max_height]" positional form still works unchanged.
+#   - added: validation for date, title and source (all of them get
+#     interpolated into yt-dlp's output template).
+#   - added: --windows-filenames + smart-punctuation cleanup so default youtube
+#     titles follow the vault's "Filename safety" rules (no : ? * " < > | and
+#     no curly quotes / em dashes).
+#   - fixed (earlier): --cookies-from-browser was being given TWO values. the
+#     second ("vivaldi+kwallet6") fell through as a stray positional arg, which
+#     yt-dlp treats as a url to download.
+#   - added (earlier): input validation for id and max_height.
+#   - changed (earlier): options built as an array so every flag carries its
+#     own comment and quoting stays safe.
 #######################################################################
 if [ -x "$(command -v yt-dlp)" ]; then
     pixiekat-ytgrab() {
-        local id="$1"
-        local res="${2:-480}"   # default ceiling = 480; override as 2nd arg
+        # --- defaults ---------------------------------------------------------
+        local id=""
+        local res="480"            # default ceiling; -r or 2nd positional overrides
+        local air_date="0000-00-00" # unknown until told otherwise (sorts first)
+        local title=""             # empty = use youtube's title
+        local source="yt-dlp"      # generic tag until told otherwise
+        local dry_run=0
+        local audio_only=0         # 1 = -a/--audio: m4a only, no video stream
+        local force=0              # 1 = --force: ignore archive, overwrite files
 
-        # --- help / usage -----------------------------------------------------
-        if [[ "$id" == "--help" || "$id" == "--usage" ]]; then
-            echo "Usage: pixiekat-ytgrab <youtube_id> [max_height]"
-            echo "Example: pixiekat-ytgrab dQw4w9WgXcQ 480"
-            echo ""
-            echo "Env overrides:"
-            echo "  YTGRAB_BROWSER   cookies-from-browser source, as browser[+keyring]"
-            echo "                   (default: vivaldi+kwallet6)"
-            echo "  YTGRAB_OUTDIR    output directory (default: current dir)"
-            echo "  YTGRAB_ARCHIVE   download-archive file"
-            echo "                   (default: ~/.local/share/pixiekat/ytgrab-archive.txt)"
-            return 0
-        fi
+        # --- argument parsing -------------------------------------------------
+        # a plain while/case loop instead of getopts so long options (--date)
+        # work in both bash and zsh. anything that isn't an option is treated as
+        # a positional: first = id, second = max height (keeps old usage).
+        local -a positional=()
+        while (( $# > 0 )); do
+            case "$1" in
+                -h|--help|--usage)
+                    # print the header block of this file's usage, kept short
+                    echo "Usage: pixiekat-ytgrab [-d YYYY-MM-DD] [-t \"Title\"] [-s source-tag] [-r N] [-n] <youtube_id> [max_height]"
+                    echo ""
+                    echo "  -d, --date     air date (00 for unknown parts)   default: 0000-00-00"
+                    echo "  -t, --title    clean title                        default: youtube's title"
+                    echo "  -s, --source   off-air | rebroadcast | reconstruction | compilation |"
+                    echo "                 fan-cam | <net>-master | radio-<call>  default: yt-dlp"
+                    echo "  -r, --res      max height                          default: 480"
+                    echo "  -a, --audio    audio only (best m4a, no re-encode, no subs)"
+                    echo "      --force    re-grab even if archived; overwrite existing files"
+                    echo "  -n, --dry-run  print the filename only, download nothing"
+                    echo ""
+                    echo "Env overrides:"
+                    echo "  YTGRAB_BROWSER   cookies-from-browser source, as browser[+keyring]"
+                    echo "                   (default: vivaldi+kwallet6)"
+                    echo "  YTGRAB_OUTDIR    output directory (default: current dir)"
+                    echo "  YTGRAB_ARCHIVE   download-archive file"
+                    echo "                   (default: ~/.local/share/pixiekat/ytgrab-archive.txt)"
+                    echo "  YTGRAB_AUDIO_ARCHIVE  download-archive file for -a/--audio grabs"
+                    echo "                   (default: ~/.local/share/pixiekat/ytgrab-audio-archive.txt)"
+                    return 0
+                    ;;
+                -d|--date)    air_date="$2"; shift 2 ;;
+                -t|--title)   title="$2";    shift 2 ;;
+                -s|--source)  source="$2";   shift 2 ;;
+                -r|--res)     res="$2";      shift 2 ;;
+                -n|--dry-run) dry_run=1;     shift   ;;
+                -a|--audio)   audio_only=1;  shift   ;;
+                --force)      force=1;       shift   ;;
+                --)           shift; positional+=("$@"); break ;;   # rest are positionals
+                -*)
+                    echo "pixiekat-ytgrab: unknown option '$1' (try --help)" >&2
+                    return 1
+                    ;;
+                *)            positional+=("$1"); shift ;;
+            esac
+        done
+
+        # map positionals onto id / res (old "<id> [max_height]" form).
+        # ${positional[@]:0:1} style slicing works the same in bash and zsh,
+        # unlike plain [0]/[1] indexing which differs between the two.
+        # assign to scalars FIRST: an empty slice expands to *no word at all*,
+        # so testing it directly as [ -n "${arr[@]:1:1}" ] becomes [ -n ],
+        # which is always true and would blank out the default ceiling.
+        local pos_id="${positional[@]:0:1}"
+        local pos_res="${positional[@]:1:1}"
+        id="$pos_id"
+        [ -n "$pos_res" ] && res="$pos_res"
 
         # --- bail if no id ----------------------------------------------------
         if [ -z "$id" ]; then
-            echo "Usage: pixiekat-ytgrab <youtube_id> [max_height]" >&2
+            echo "Usage: pixiekat-ytgrab [options] <youtube_id> [max_height]  (try --help)" >&2
             return 1
         fi
 
         # --- validate the id --------------------------------------------------
         # youtube ids are exactly 11 chars from [A-Za-z0-9_-]. rejecting anything
-        # else means a pasted full url, a typo, or something weird (spaces, shell
-        # metacharacters) fails loudly here instead of confusing yt-dlp later.
+        # else means a pasted full url, a typo, or shell metacharacters fail
+        # loudly here instead of confusing yt-dlp later.
         if [[ ! "$id" =~ ^[A-Za-z0-9_-]{11}$ ]]; then
             echo "pixiekat-ytgrab: '$id' doesn't look like an 11-char youtube id" >&2
             echo "  (pass just the id, e.g. LWABMG5DAQM — not the full url)" >&2
@@ -209,11 +308,56 @@ if [ -x "$(command -v yt-dlp)" ]; then
         fi
 
         # --- validate the height ceiling --------------------------------------
-        # $res gets dropped straight into the format string below. digits only,
-        # so a stray "480]/b" or similar can't rewrite the selector.
+        # $res goes straight into the format string. digits only, so a stray
+        # "480]/b" or similar can't rewrite the selector.
         if [[ ! "$res" =~ ^[0-9]+$ ]]; then
             echo "pixiekat-ytgrab: max_height must be a number, got '$res'" >&2
             return 1
+        fi
+
+        # --- validate the air date --------------------------------------------
+        # YYYY-MM-DD shape only. 00 is allowed in any part on purpose (vault
+        # rule: unknown parts are 00, never 01). we don't check it's a "real"
+        # calendar date, because 1988-00-00 deliberately isn't one.
+        if [[ ! "$air_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "pixiekat-ytgrab: date must be YYYY-MM-DD (use 00 for unknown), got '$air_date'" >&2
+            return 1
+        fi
+
+        # --- validate the source tag ------------------------------------------
+        # only the tags documented in the vault README (plus the generic
+        # default), so a typo like "off-iar" can't sneak into the archive.
+        # lowercase letters/digits only in the <net>/<call> part.
+        if [[ ! "$source" =~ ^(off-air|rebroadcast|reconstruction|compilation|fan-cam|yt-dlp|[a-z0-9]+-master|radio-[a-z0-9]+)$ ]]; then
+            echo "pixiekat-ytgrab: unknown source tag '$source'" >&2
+            echo "  (off-air, rebroadcast, reconstruction, compilation, fan-cam," >&2
+            echo "   <net>-master, radio-<call>)" >&2
+            return 1
+        fi
+
+        # --- build the title part of the output template ----------------------
+        local title_tpl
+        if [ -n "$title" ]; then
+            # a hand-written title is checked against the vault's
+            # "Filename safety" rules: path separators, SMB/Windows-illegal
+            # characters, and smart punctuation all get refused rather than
+            # silently rewritten, so you see the problem and pick the wording.
+            if [[ "$title" == *[/\\:\?\*\"\<\>\|]* ]]; then
+                echo "pixiekat-ytgrab: title has a character that breaks on SMB/Windows: / \\ : ? * \" < > |" >&2
+                echo "  (use ' - ' or a plain hyphen instead)" >&2
+                return 1
+            fi
+            if [[ "$title" == *[’‘“”—–]* ]]; then
+                echo "pixiekat-ytgrab: title has smart punctuation (’ ‘ “ ” — –); use plain ' \" -" >&2
+                return 1
+            fi
+            # yt-dlp's output template treats % as the start of a field like
+            # %(title)s, so a literal % in your title must be doubled to %%.
+            title_tpl="${title//\%/%%}"
+        else
+            # no title given: use youtube's. the cleanup for that happens below
+            # with --replace-in-metadata, because we can't see it in advance.
+            title_tpl="%(title)s"
         fi
 
         local url="https://www.youtube.com/watch?v=$id"
@@ -221,67 +365,297 @@ if [ -x "$(command -v yt-dlp)" ]; then
         # --- configurable bits (env vars, with defaults) ----------------------
         # which browser to pull cookies from, as ONE value: browser[+keyring].
         # vivaldi is chromium-family, so on kde plasma 6 its cookie key lives in
-        # kwallet 6 — telling yt-dlp that up front fixes the decrypt warnings.
-        # on firefox nightly you'd use YTGRAB_BROWSER=firefox (no keyring needed;
-        # firefox doesn't encrypt its cookie db the same way).
+        # kwallet 6. on firefox nightly use YTGRAB_BROWSER=firefox.
         local browser="${YTGRAB_BROWSER:-vivaldi+kwallet6}"
 
-        # where files land. default to $PWD so single grabs stay where you are,
-        # but you can point this at your ISO-8601 tree for batch runs.
+        # where files land. default $PWD so single grabs stay where you are.
         local outdir="${YTGRAB_OUTDIR:-.}"
 
-        # download-archive: yt-dlp records every grabbed id here and SKIPS them on
-        # re-runs. the "never re-fetch what i already have" instinct. safe to
-        # share across all your grabs.
+        # download-archive: yt-dlp records every grabbed id here and SKIPS them
+        # on re-runs. safe to share across all your grabs.
         local archive="${YTGRAB_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-archive.txt}"
-        mkdir -p "$(dirname "$archive")"   # make sure the dir exists first
+
+        # audio grabs get their OWN archive. the archive only stores
+        # "youtube <id>", not which format you took, so with one shared file
+        # an id you'd already grabbed as video would be skipped as
+        # "already recorded" when you came back for the audio (and vice versa).
+        if (( audio_only )); then
+            archive="${YTGRAB_AUDIO_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-audio-archive.txt}"
+        fi
+        mkdir -p "$(dirname "$archive")"
 
         # --- format selection -------------------------------------------------
-        # yt-dlp's own selector language, tried left to right ('/' = "or else"):
-        #   bv*[height<=N][vcodec^=avc1]+ba[ext=m4a]  ideal: h.264 video + aac audio
-        #                                             (plays everywhere, no transcode
-        #                                             in jellyfin / ersatztv)
-        #   /bv*[height<=N]+ba                        any video <=ceiling + any audio
-        #   /b[height<=N]                             best pre-muxed stream <=ceiling
+        # tried left to right ('/' = "or else"):
+        #   bv*[height<=N][vcodec^=avc1]+ba[ext=m4a]  ideal: h.264 + aac
+        #   /bv*[height<=N]+ba                        any video <=ceiling + audio
+        #   /b[height<=N]                             best pre-muxed <=ceiling
         #   /b                                        last resort: best anything
-        # [height<=N] is a numeric comparison, so 480 can never match inside 1080.
         local fmt="bv*[height<=${res}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${res}]+ba/b[height<=${res}]/b"
 
+        # audio mode swaps in an audio-only selector:
+        #   ba[ext=m4a]  best audio-only stream that's already m4a/aac
+        #                (on youtube that's normally itag 140, the one you
+        #                grabbed by hand with -f 140)
+        #   /ba          or else best audio-only stream of any kind (often
+        #                webm/opus). kept as-is: we deliberately DON'T use
+        #                -x/--audio-format, because converting opus -> aac is
+        #                lossy-to-lossy and just loses quality for no gain.
+        # the height ceiling means nothing for audio, so $res is ignored here.
+        if (( audio_only )); then
+            fmt="ba[ext=m4a]/ba"
+        fi
+
+        # --- the final name ---------------------------------------------------
+        # <date> <title> [<source>] [<upload date> - <id>].<ext>
+        # the .info.json and thumbnail sidecars use the same template, so they
+        # always pair up with the video by name.
+        local out_tpl="$outdir/${air_date} ${title_tpl} [${source}] [%(upload_date>%Y-%m-%d)s - %(id)s].%(ext)s"
+
         # --- the grab ---------------------------------------------------------
-        # built as an array: each element is exactly one argument (spaces and
-        # all), and unlike a backslash-continued command, every line can carry
-        # its own comment.
         local -a ytdlp_opts=(
             -f "$fmt"                            # selector from above
             --cookies-from-browser "$browser"    # single value: browser+keyring
-            --download-archive "$archive"        # skip ids we already have
+            # (download archive is added further down, unless --force)
+            # (subtitles are added further down, video mode only)
 
-            # subtitles: real uploaded subs only, any english variant.
-            # auto-captions are skipped — they're usually rubbish on old tapes.
-            --write-subs --no-write-auto-subs
-            --sub-lang "en.*"
-
-            # sidecars: the uploader's description often holds the real air date
-            # and context for archive uploads, so keep their cataloging.
+            # sidecars: the uploader's description often holds the real air
+            # date and context for archive uploads, so keep their cataloguing.
             --write-info-json
             --write-thumbnail
+            --convert-thumbnails jpg   # match the vault's .jpg sidecars; needs ffmpeg
 
-            # politeness: jittered sleeps look less robotic than a fixed delay,
-            # which matters once you start looping over lots of ids.
+            # filename safety for youtube's own titles (vault rules):
+            #   smart quotes -> plain quotes, en/em dashes -> plain hyphen.
+            #   these run on the metadata BEFORE the filename is built.
+            --replace-in-metadata "title" "[’‘]" "'"
+            --replace-in-metadata "title" "[“”]" "'"
+            --replace-in-metadata "title" "[—–]" "-"
+            #   then force Windows/SMB-legal names for anything left over
+            #   (: ? * " < > | and trailing dots/spaces get replaced).
+            --windows-filenames
+
+            # politeness: jittered sleeps look less robotic than a fixed delay.
             --sleep-requests 1.5                 # between metadata/api calls
             --sleep-interval 5                   # min random pause per download
             --max-sleep-interval 15              # max random pause per download
 
-            # filename: title [YYYY-MM-DD - id].ext
-            -o "$outdir/%(title)s [%(upload_date>%Y-%m-%d)s - %(id)s].%(ext)s"
+            -o "$out_tpl"
         )
 
-        # "--" ends option parsing. the url here always starts with https:// so
-        # it's belt-and-braces, but it means nothing after this point can ever be
-        # mistaken for a flag if this function grows to take raw input later.
+        # download archive vs --force.
+        #
+        # normal run: --download-archive makes yt-dlp skip any id already
+        # listed in the archive file (separate file in audio mode), and
+        # records the id after a successful grab.
+        #
+        # --force: leave the archive out entirely, so yt-dlp never even looks
+        # at it. the id is usually already listed from the first grab, so
+        # nothing needs re-recording. (a brand-new id grabbed with --force
+        # WON'T be added; run it once without --force if you want it listed.)
+        #
+        # --force-overwrites is needed too: without it yt-dlp spots the
+        # existing file on disk, says "has already been downloaded", and
+        # skips anyway. it replaces the video AND its sidecars of the same
+        # name, so make sure that's what you want before running it.
+        if (( force )); then
+            ytdlp_opts+=(--force-overwrites)
+        else
+            ytdlp_opts+=(--download-archive "$archive")
+        fi
+
+        # subtitles: video mode only. an .en.vtt sitting next to a bare .m4a
+        # is just clutter. real uploaded subs only, any english variant;
+        # auto-captions are skipped — usually rubbish on old tapes.
+        if (( ! audio_only )); then
+            ytdlp_opts+=(--write-subs --no-write-auto-subs --sub-lang "en.*")
+        fi
+
+        # dry run: resolve the template and print the final name, no download.
+        # --print filename implies simulate, so nothing is written to disk and
+        # the id is NOT added to the download archive.
+        if (( dry_run )); then
+            ytdlp_opts+=(--print filename)
+        fi
+
+        # --- --force safety check -----------------------------------------------
+        # --force overwrites files, so stop and ask first. skipped on a dry run,
+        # since that writes nothing anyway.
+        if (( force )) && (( ! dry_run )); then
+            # no keyboard to answer (piped, cron, a script): refuse rather
+            # than guess. the safe default for anything destructive is "no".
+            if [ ! -t 0 ]; then
+                echo "pixiekat-ytgrab: --force needs a yes/no answer, but there's no terminal to ask on. not downloading." >&2
+                return 1
+            fi
+
+            echo "pixiekat-ytgrab: --force will skip the download archive and OVERWRITE" >&2
+            echo "  any file of the same name (video and sidecars) in: $outdir" >&2
+
+            # list what's already there for this id, so you can see exactly
+            # what's at risk. find is used instead of a glob because bash and
+            # zsh handle a glob that matches nothing differently (zsh errors).
+            # -maxdepth 1 = this folder only, not subfolders.
+            local existing
+            existing="$(find "$outdir" -maxdepth 1 -type f -name "*${id}*" 2>/dev/null)"
+            if [ -n "$existing" ]; then
+                echo "  files already here with this id:" >&2
+                printf '    %s\n' "${existing}" >&2
+            else
+                echo "  (no files with this id in that folder right now)" >&2
+            fi
+
+            # printf + read works the same in bash and zsh. (bash's read -p
+            # and zsh's read "?prompt" are each one shell only.) the prompt
+            # goes to stderr so it still shows if stdout is redirected.
+            printf '  carry on? [y/N] ' >&2
+            local reply
+            read -r reply
+
+            # only an explicit yes counts; Enter on its own means no.
+            case "$reply" in
+                [yY]|[yY][eE][sS]) ;;   # yes: fall through to the download
+                *)
+                    echo "pixiekat-ytgrab: cancelled, nothing downloaded." >&2
+                    return 1
+                    ;;
+            esac
+        fi
+
+        # "--" ends option parsing, so nothing after it is mistaken for a flag.
         yt-dlp "${ytdlp_opts[@]}" -- "$url"
     }
 fi
+
+#######################################################################
+# pixiekat-ytgrab-archive-contains — is this id already in the download
+# archive? purely a lookup: never downloads or edits anything.
+#
+# usage: pixiekat-ytgrab-archive-contains [-a|--audio] <youtube_id>
+#
+#   -a, --audio   check the audio-only archive instead of the video one
+#
+# @param  $1  youtube video id (11 chars: A-Z a-z 0-9 _ -)
+# @return 0 = in the archive, 1 = not in it (or no archive yet),
+#         2 = bad id / couldn't read the archive
+# @see    pixiekat-ytgrab, which writes the archive: one "youtube <id>"
+#         line per grab
+#######################################################################
+pixiekat-ytgrab-archive-contains() {
+    local archive="${YTGRAB_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-archive.txt}"
+
+    # -a/--audio swaps to the audio archive, same default as pixiekat-ytgrab
+    if [[ "$1" == "-a" || "$1" == "--audio" ]]; then
+        archive="${YTGRAB_AUDIO_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-audio-archive.txt}"
+        shift
+    fi
+    local id="$1"
+
+    # same id check as pixiekat-ytgrab. this matters even more here: an
+    # EMPTY id makes the search "youtube ", which matches every line,
+    # so you'd get a cheerful false "yes".
+    if [[ ! "$id" =~ ^[A-Za-z0-9_-]{11}$ ]]; then
+        echo "pixiekat-ytgrab-archive-contains: '$id' doesn't look like an 11-char youtube id" >&2
+        return 2
+    fi
+
+    # no archive yet (e.g. you've never done an audio grab) = not grabbed.
+    if [ ! -e "$archive" ]; then
+        echo "No archive at $archive yet, so no: $id"
+        return 1
+    fi
+
+    # -q  quiet: we only want the exit code
+    # -x  whole line must match, so a partial id can't match a longer one
+    # -F  fixed string, not a regex, so nothing in it is "special"
+    grep -qxF "youtube $id" "$archive"
+    local rc=$?   # save it NOW: the very next command would overwrite $?
+
+    case $rc in
+        0) echo "Archive contains id: $id";                 return 0 ;;
+        1) echo "Archive does not contain id: $id";         return 1 ;;
+        *) echo "Error checking archive for id: $id" >&2;   return 2 ;;
+    esac
+}
+
+#######################################################################
+# pixiekat-ytgrab-archive-cut — remove an id from the download archive,
+# so the next normal pixiekat-ytgrab run will grab it again.
+#
+# only edits the archive list. never touches any video/audio files.
+#
+# usage: pixiekat-ytgrab-archive-cut [-a|--audio] <youtube_id>
+#
+#   -a, --audio   cut from the audio-only archive instead of the video one
+#
+# safety:
+#   - the id is checked (and looked up) by pixiekat-ytgrab-archive-contains
+#     first, so a bad or missing id changes nothing.
+#   - a backup of the archive is kept next to it as <archive>.bak
+#     (overwritten each cut, so it's always "the version before last cut").
+#   - the new list is written to a temp file, then moved into place in one
+#     step, so a crash halfway through can't leave a half-written archive.
+#
+# @param  $1  youtube video id (11 chars: A-Z a-z 0-9 _ -)
+# @return 0 = cut, 1 = wasn't in the archive (nothing changed),
+#         2 = bad id / couldn't read or write the archive
+# @see    pixiekat-ytgrab-archive-contains (does the checking for us)
+# @see    pixiekat-ytgrab (writes the archive: one "youtube <id>" per line)
+#######################################################################
+pixiekat-ytgrab-archive-cut() {
+    # work out which archive we're editing (same defaults as the lookup).
+    # flag_args remembers whether -a was given, so we can hand the same
+    # choice to the lookup below. an array, so when it's empty it expands
+    # to nothing at all rather than an empty "" argument.
+    local archive="${YTGRAB_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-archive.txt}"
+    local -a flag_args=()
+    if [[ "$1" == "-a" || "$1" == "--audio" ]]; then
+        archive="${YTGRAB_AUDIO_ARCHIVE:-$HOME/.local/share/pixiekat/ytgrab-audio-archive.txt}"
+        flag_args=(-a)
+        shift
+    fi
+    local id="$1"
+
+    # let the lookup validate the id and check it's really there. DRY: one
+    # function owns those rules. its yes/no line goes to /dev/null; real
+    # errors (bad id etc.) still show on stderr.
+    pixiekat-ytgrab-archive-contains "${flag_args[@]}" "$id" >/dev/null
+    local rc=$?   # save straight away, before anything overwrites $?
+    if (( rc == 1 )); then
+        echo "Not in the archive, nothing to cut: $id"
+        return 1
+    elif (( rc != 0 )); then
+        return 2   # the lookup already printed why
+    fi
+
+    # backup first. -p keeps the original's permissions and timestamp.
+    cp -p -- "$archive" "$archive.bak" || return 2
+
+    # temp file in the SAME folder as the archive, so the final mv is a
+    # simple rename on one disk (atomic) rather than a copy across disks.
+    local tmp
+    tmp="$(mktemp -- "$archive.XXXXXX")" || return 2
+
+    # -v  print every line that DOESN'T match, i.e. everything but our id
+    # -x  whole-line match, -F fixed string (same as the lookup)
+    # careful: grep -v exits 1 when it prints nothing at all, which happens
+    # when our id was the ONLY line. that's still a success for us, so
+    # only 2 and up count as a real error.
+    grep -vxF "youtube $id" -- "$archive" > "$tmp"
+    if (( $? > 1 )); then
+        echo "pixiekat-ytgrab-archive-cut: couldn't filter $archive, left it alone" >&2
+        rm -f -- "$tmp"
+        return 2
+    fi
+
+    # mktemp makes files private (600); copy the archive's own permissions
+    # across so the swap doesn't quietly change them. (GNU chmod, fine on Mint)
+    chmod --reference="$archive" -- "$tmp" 2>/dev/null
+
+    mv -f -- "$tmp" "$archive" || { rm -f -- "$tmp"; return 2; }
+
+    echo "Cut from archive: $id  (backup: $archive.bak)"
+    return 0
+}
 
 # dotfiles installation and updates
 pixiekat-dotfiles-init() {
