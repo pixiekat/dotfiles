@@ -5,7 +5,7 @@
 
 # Package manager judgement (corrected for Red Hat crimes).
 # Lives here rather than in personal.zsh so the work profile gets judged too. >:3
-if [ -x "$(command -v apt)" ]; then
+if _has apt; then
     # apt = Debian family; sub-sort by the exact distro via /etc/os-release.
     # Sourcing it in $(...) runs in a subshell, so ID (and NAME/VERSION/etc.)
     # never leak into the real shell environment.
@@ -18,25 +18,25 @@ if [ -x "$(command -v apt)" ]; then
     esac
 else
     # not-debian fallbacks
-    if [ -x "$(command -v nix-env)" ] || [ -x "$(command -v nix)" ]; then
+    if _has nix-env || _has nix; then
         print -u2 "NixOS. you've ascended. or lost your mind. possibly both."
-    elif [ -x "$(command -v port)" ]; then
+    elif _has port; then
         print -u2 "macports?? oh you're a PURIST temu unix user. respect, kind of."
-    elif [ -x "$(command -v brew)" ]; then
+    elif _has brew; then
         print -u2 "apple tax on temu unix in this economy?"
-    elif [ -x "$(command -v yum)" ]; then
+    elif _has yum; then
         print -u2 "Oh god what is wrong with you?"
-    elif [ -x "$(command -v dnf)" ]; then
+    elif _has dnf; then
         print -u2 "Oh god what is wrong with you? (but make it newer)"
-    elif [ -x "$(command -v pacman)" ]; then
+    elif _has pacman; then
         print -u2 "btw i use arch (you didn't even have to tell me)"
-    elif [ -x "$(command -v zypper)" ]; then
+    elif _has zypper; then
         print -u2 "openSUSE? bold choice. respect."
-    elif [ -x "$(command -v apk)" ]; then
+    elif _has apk; then
         print -u2 "Alpine. minimalist. i see you."
     elif [ "$(uname)" = "Darwin" ]; then
         print -u2 "darwin detected. condolences re: the dock."
-    elif [ -x "$(command -v emerge)" ]; then
+    elif _has emerge; then
         print -u2 "...you compile everything? sir/madam/friend, your CPU is tired."
     elif grep -qi microsoft /proc/version 2>/dev/null; then
         print -u2 "WSL? linux in a windows trenchcoat. we see you."
@@ -45,7 +45,7 @@ fi
 
 # Trash aliases
 typeset -g TRASH_DIR="/home/$USER/.local/share/Trash"
-if [ -x "$(command -v gio)" ]; then
+if _has gio; then
     alias trash-empty="gio trash --empty"
     alias trash-picking="gio trash --list"
 else
@@ -67,9 +67,9 @@ bin-it() {
         return 1
     fi
 
-    if [ -x "$(command -v gio)" ]; then
+    if _has gio; then
         gio trash -- "$@"
-    elif [ -x "$(command -v trash-put)" ]; then
+    elif _has trash-put; then
         trash-put -- "$@"
     elif [ -d "$TRASH_DIR/files" ]; then
         # -n = never overwrite something already in the trash.

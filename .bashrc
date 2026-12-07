@@ -8,6 +8,18 @@ case $- in
       *) return;;
 esac
 
+# Shared bash+zsh helpers (_has, service_exists). Loaded FIRST, because
+# ~/.aliases and ~/.functions below (and the oh-my-posh check) use them.
+if [ -f "$HOME/.config/shell/helpers.sh" ]; then
+    . "$HOME/.config/shell/helpers.sh"
+else
+    # Graceful fallback (link not made yet on this box): warn once, and
+    # define slower-but-correct stand-ins so every check still works.
+    echo "bashrc: ~/.config/shell/helpers.sh missing -- run pixiekat-dotfiles-link" >&2
+    _has() { [ -x "$(command -v -- "$1" 2>/dev/null)" ]; }
+    service_exists() { systemctl cat -- "$1.service" >/dev/null 2>&1; }
+fi
+
 # don't put duplicate lines or lines starting with space in the history.
 # See bash(1) for more options
 HISTCONTROL=ignoreboth
@@ -120,7 +132,7 @@ if [ -f ~/.functions_private ]; then
 fi
 
 # if oh-my-posh is installed, initialise it
-if [ -x "$(command -v oh-my-posh)" ]; then
+if _has oh-my-posh; then
     case "$(hostname)" in
     "debian-8gb-hel1-1")
         theme_name="1_shell"
@@ -137,4 +149,8 @@ if [ -x "$(command -v oh-my-posh)" ]; then
     esac
     eval "$(oh-my-posh init bash --config ~/.cache/oh-my-posh/themes/${theme_name}.omp.json)"
 fi
-. "$HOME/.cargo/env"
+
+# Cargo/Rust env. Needed here as well as in ~/.profile because a
+# NON-login bash (most terminal tabs) never reads ~/.profile.
+# Guarded: it used to error on every box without Rust installed.
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"

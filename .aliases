@@ -1,16 +1,11 @@
-service_exists() {
-    local n=$1
-    if [[ $(systemctl list-units --all -t service --full --no-legend "$n.service" | sed 's/^\s*//g' | cut -f1 -d' ') == $n.service ]]; then
-        return 0
-    else
-        return 1
-    fi
-}
+# NOTE: helpers like _has (is a command installed?) and service_exists
+# live in ~/.config/shell/helpers.sh, which both shells load BEFORE this
+# file. They used to be defined here AND in the zsh profiles.
 
 ###
 # Btop aliases
 ###
-if [ -x "$(command -v btop)" ]; then
+if _has btop; then
     alias what-the-fuck-is-going-on='btop'
 fi
 
@@ -19,7 +14,7 @@ fi
 ###
 
 # where did you put that finger?
-if [ -x "$(command -v finger)" ]; then
+if _has finger; then
     alias finger-me='finger $USER'
     alias who-the-fuck-is-that='finger'
     alias finger-me='finger $(whoami)'
@@ -33,14 +28,14 @@ if type pwd &>/dev/null; then
 fi
 
 # whoami but exisential
-if [ -x "$(command -v whoami)" ]; then
+if _has whoami; then
     alias who-the-fuck-am-i='whoami'
 fi
 
 ###
 # Claude aliases
 ###
-if [[ -x "$(command -v claude)" && -d ~/.claude ]]; then
+if _has claude && [ -d ~/.claude ]; then
 
     # edit your CLAUDE.md file
     alias edit-claude='nano ~/.claude/CLAUDE.md'
@@ -65,12 +60,12 @@ if [ -d ~/webdev ]; then
 fi
 
 # does resolvectl exist?
-if [ -x "$(command -v resolvectl)" ]; then
+if _has resolvectl; then
     alias refresh-dns-caches='sudo resolvectl flush-caches'
 fi
 
 # does rclone exist?
-if [ -x "$(command -v rclone)" ]; then
+if _has rclone; then
     alias reload-rclone-shares='systemctl --user reload rclone-hetzner-sbox.service rclone-hetzner-media-sbox.service rclone-gdrive.service'
     alias status-rclone-shares='systemctl --user status rclone-hetzner-sbox.service rclone-hetzner-media-sbox.service rclone-gdrive.service'
     alias reload-user-daemon='systemctl daemon-reload --user'
@@ -95,7 +90,7 @@ if [ -d ~/.zoom/data/cefcache ]; then
 fi
 
 # apt aliases
-if [ -x "$(command -v apt)" ]; then
+if _has apt; then
     alias apt-check-outdated="sudo apt update && apt list --upgradable"
     alias apt-upgrade-no-recommends="sudo apt install --only-upgrade --no-install-recommends"
     alias apt-upgrade-php='sudo apt install --only-upgrade --no-install-recommends "^php"'
@@ -159,7 +154,7 @@ if [ -x "$(command -v apt)" ]; then
 fi
 
 #upower aliases
-if [ -x "$(command -v upower)" ]; then
+if _has upower; then
     alias upower-info-battery='upower -i $(upower -e | grep BAT)'
     alias upower-info-all='upower -i $(upower -e)'
     alias upower-info-all-devices='upower -i $(upower -e)'

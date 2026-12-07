@@ -1,6 +1,46 @@
 #!/bin/bash
-# backup-dbs.sh
-# Dumps all MariaDB databases and rsyncs to Storagebox
+#######################################################################
+# backup-databases.sh
+# Dumps every (non-system) MariaDB database to its own .sql file, rolls
+# them into one dated .tar.gz, prunes old archives, and optionally
+# rsyncs the lot to the Storagebox.
+#
+# Credentials, in order of preference:
+#   1. ~/.my.cnf (the default; nothing secret ever touches the command line)
+#   2. --database-user + --database-password VALUE
+#   3. --database-user alone (or --database-password with no value):
+#      you're asked ONCE, without echo
+# For 2 and 3 the password is written to a private (chmod 600) temp
+# option file and handed over with --defaults-file, then deleted
+# on exit. So it's never in `ps` output for mariadb/mariadb-dump.
+# (Heads-up: with option 2 the VALUE is still in THIS script's own
+# command line and your shell history. Option 3 avoids both.)
+#
+# @see https://mariadb.com/kb/en/configuring-mariadb-with-option-files/
+# @see https://mariadb.com/kb/en/mariadb-dump/
+#
+# changelog:
+#   - security: password no longer passed as -pSECRET (visible to every
+#     user via ps / /proc/*/cmdline while the dump runs).
+#   - security: umask 077, so the dumps and the archive are private to
+#     you. (Mint's default umask 002 made them readable by anyone.)
+#   - fixed: a bare -p made mariadb AND every mariadb-dump prompt, so you
+#     typed your password once per database. now you're asked once.
+#   - fixed: system-db filter was a substring match, so any db whose name
+#     merely CONTAINED "sys" or "mysql" (analysis_db, mysql_app) was
+#     silently never backed up. now exact names only.
+#   - fixed: a failed login / SHOW DATABASES is now caught, instead of
+#     looping once with an empty db name.
+#   - changed: one EXIT trap cleans up the temp dir + option file on every
+#     exit path, instead of rm -rf copied into each error branch (DRY).
+#   - changed: connection args are an array, so paths with spaces are safe.
+#   - changed: prefers mariadb / mariadb-dump (mysql* names are deprecated
+#     aliases on MariaDB 11+), falling back to the mysql* names.
+#######################################################################
+
+# Everything this script creates (temp option file, dumps, archive) is
+# readable by you only: 077 masks off all group + other permissions.
+umask 077
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -41,7 +81,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --backup-dir BACKUP_DIR     Path where backups will be stored (default: $HOME/backup/sql)"
             echo "  --date-format DATE_FORMAT   Date format for backup files (default: %Y%m%d_%H%M%S)"
             echo "  --database-user DATABASE_USER User to connect to MariaDB (default: $USER)"
-            echo "  --database-password DATABASE_PASSWORD Password for MariaDB user (default: empty)"
+            echo "  --database-password [PASSWORD] Password for the user. Leave the value off to be"
+            echo "                              asked securely (keeps it out of ps and shell history)"
             echo "  --days-to-keep DAYS_TO_KEEP Number of days to keep backups (default: 7)"
             echo "  --rsync-destination RSYNC_DESTINATION Destination for rsyncing backups (default: none)"
             exit 0
@@ -79,7 +120,7 @@ user=$USER
 password=yourpassword
 socket=/var/run/mysqld/mysqld.sock
 EOF
-    echo "You can also use --database-user and --database-password flags, but be aware this may expose credentials in the process list."
+    echo "You can also use --database-user (you'll be asked for the password once, securely)."
     echo "Proceeding anyway..."
 fi
 
@@ -94,58 +135,119 @@ else
     mkdir -p "$BACKUP_DIR"
 fi
 
-# Build mysqldump connection args conditionally
-DUMP_ARGS="--socket=/var/run/mysqld/mysqld.sock"
+# --- Client binaries ------------------------------------------------------
+# MariaDB 11+ prints "Deprecated program name" for the mysql* names, so
+# prefer the mariadb* ones and fall back for older installs / MySQL.
+DB_CLIENT="$(command -v mariadb || command -v mysql)"
+DB_DUMP="$(command -v mariadb-dump || command -v mysqldump)"
+if [[ -z "$DB_CLIENT" || -z "$DB_DUMP" ]]; then
+    echo "Error: couldn't find mariadb/mysql and mariadb-dump/mysqldump on PATH."
+    exit 1
+fi
 
-# Only add --defaults-file if it exists and no user/pass provided
+# --- Cleanup on ANY exit ----------------------------------------------------
+# One trap instead of rm -rf in every error branch. EXIT fires on normal
+# exit, on `exit 1`, and when the script dies, so nothing sensitive is
+# left lying around. ${VAR:+...} only expands if VAR is set, so an early
+# exit (before these exist) doesn't try to delete "".
+TMP_DIR=""
+CRED_FILE=""
+cleanup() {
+    [[ -n "$TMP_DIR" ]] && rm -rf -- "$TMP_DIR"
+    [[ -n "$CRED_FILE" ]] && rm -f -- "$CRED_FILE"
+}
+trap cleanup EXIT
+
+# --- Connection args ----------------------------------------------------------
+# An ARRAY, not a string: each element stays one argument even if it has
+# spaces in it, and "${CONN_ARGS[@]}" expands them all correctly quoted.
+#
+# NOTE: --defaults-file / --defaults-extra-file must be the FIRST option
+# on the command line, or the client ignores it. Hence it goes in first.
+CONN_ARGS=()
+
 if [[ -z "$DATABASE_USER" && -f "$HOME/.my.cnf" ]]; then
-    DUMP_ARGS="--defaults-file=$HOME/.my.cnf $DUMP_ARGS"
-elif [[ -n "$DATABASE_USER" ]]; then
-    DUMP_ARGS="-u $DATABASE_USER $DUMP_ARGS"
-fi
-
-# Password handling
-if [[ ! -v DATABASE_PASSWORD ]]; then
-    # no --database-password flag, rely on .my.cnf or no auth
-    # but if there's no .my.cnf either, prompt for password (since we know from preflight checks that there are no credentials)
-    if [[ ! -f "$HOME/.my.cnf" ]]; then
-        DUMP_ARGS="$DUMP_ARGS -p"
+    # 1. The happy path: ~/.my.cnf holds everything.
+    CONN_ARGS+=(--defaults-file="$HOME/.my.cnf")
+else
+    # 2/3. User from the flag. Get the password if we don't have one:
+    #   [[ -v VAR ]] = "was it set at all?" (flag given, even if empty)
+    if [[ ! -v DATABASE_PASSWORD || -z "$DATABASE_PASSWORD" ]]; then
+        # No terminal (cron, systemd timer) = nobody to ask. Refuse
+        # instead of hanging forever on a prompt no one will see.
+        if [[ ! -t 0 ]]; then
+            echo "Error: need a password but there's no terminal to ask on."
+            echo "  Use ~/.my.cnf for unattended runs."
+            exit 1
+        fi
+        # -s = silent (no echo), -r = keep backslashes literal
+        read -rsp "MariaDB password for $DATABASE_USER: " DATABASE_PASSWORD
+        echo
     fi
-elif [[ -v DATABASE_PASSWORD && -z "$DATABASE_PASSWORD" ]]; then
-    # --database-password was passed but empty, prompt
-    DUMP_ARGS="$DUMP_ARGS -p"
-elif [[ -n "$DATABASE_PASSWORD" ]]; then
-    # password provided
-    DUMP_ARGS="$DUMP_ARGS -p$DATABASE_PASSWORD"
+
+    # Write a private option file. mktemp creates it as 600 already, and
+    # umask 077 above backs that up. printf, not echo: echo can mangle
+    # passwords starting with - or containing backslashes.
+    #
+    # Option-file quoting: wrap in "..." and escape \ and " inside, so a
+    # password with spaces, #, or quotes is read back exactly.
+    CRED_FILE="$(mktemp)" || { echo "Error: couldn't create temp option file."; exit 1; }
+    escaped_pw="${DATABASE_PASSWORD//\\/\\\\}"
+    escaped_pw="${escaped_pw//\"/\\\"}"
+    printf '[client]\nuser="%s"\npassword="%s"\n' "$DATABASE_USER" "$escaped_pw" > "$CRED_FILE"
+    unset escaped_pw DATABASE_PASSWORD   # drop the plaintext from memory ASAP
+
+    # --defaults-file (read ONLY this file), not --defaults-extra-file:
+    # the "extra" file is read BEFORE ~/.my.cnf, so a .my.cnf user/password
+    # would quietly override the ones you just gave on the command line.
+    CONN_ARGS+=(--defaults-file="$CRED_FILE")
 fi
-# if DATABASE_PASSWORD not set at all, no -p flag (relies on defaults file or no auth)
 
-# get list of databases, excluding system ones
-ALL_DBS=$(mysql $DUMP_ARGS -e "SHOW DATABASES;" | grep -Ev "Database|information_schema|performance_schema|sys|mysql")
+CONN_ARGS+=(--socket=/var/run/mysqld/mysqld.sock)
 
-# Create tmp directory for individual dumps
-TMP_DIR=$(mktemp -d "$BACKUP_DIR/tmp_dbs_XXXXXX")
+# --- Which databases? -----------------------------------------------------------
+# -N = no column-name header row ("Database"), -B = plain batch output,
+# one name per line. We grab the list FIRST and check it worked, rather
+# than piping straight into grep (a pipe hides the client's failure).
+if ! db_list="$("$DB_CLIENT" "${CONN_ARGS[@]}" -N -B -e "SHOW DATABASES;")"; then
+    echo "Error: couldn't list databases (bad credentials or server down?)."
+    exit 1
+fi
+
+# Drop the system schemas. -x = the WHOLE line must match, so only those
+# exact names go, not every db that happens to contain "sys" or "mysql".
+# (grep exits 1 when nothing's left, so || true stops that counting as failure.)
+ALL_DBS="$(grep -vxE 'information_schema|performance_schema|sys|mysql' <<< "$db_list" || true)"
+
+if [[ -z "$ALL_DBS" ]]; then
+    echo "No user databases found; nothing to back up."
+    exit 0
+fi
+
+# Create tmp directory for individual dumps (removed by the EXIT trap)
+TMP_DIR=$(mktemp -d "$BACKUP_DIR/tmp_dbs_XXXXXX") || exit 1
 
 # Dump each database individually
 while IFS= read -r DB; do
     echo "Dumping database: $DB"
-    mysqldump $DUMP_ARGS "$DB" > "$TMP_DIR/${DB}_$DATE.sql" || {
-        echo "Error: mysqldump failed for $DB!"
-        rm -rf "$TMP_DIR"
-        exit 1
+    "$DB_DUMP" "${CONN_ARGS[@]}" "$DB" > "$TMP_DIR/${DB}_$DATE.sql" || {
+        echo "Error: dump failed for $DB!"
+        exit 1      # the trap tidies TMP_DIR + CRED_FILE
     }
 done <<< "$ALL_DBS"
 
-# Archive all individual dumps into a single tar.gz in the backup directory
+# Archive all individual dumps into a single tar.gz in the backup directory.
+# `-C dir .` = "cd into dir, archive everything there": no `ls *.sql` in a
+# subshell to word-split, and it can't break on odd file names.
 ARCHIVE="$BACKUP_DIR/all-dbs_$DATE.tar.gz"
-tar -czf "$ARCHIVE" -C "$TMP_DIR" $(cd "$TMP_DIR" && ls *.sql) || {
+tar -czf "$ARCHIVE" -C "$TMP_DIR" . || {
     echo "Error: tar failed!"
-    rm -rf "$TMP_DIR"
     exit 1
 }
 
-# Clean up tmp directory and individual dump files
-rm -rf "$TMP_DIR"
+# Done with the loose .sql files; clear TMP_DIR now rather than at exit.
+rm -rf -- "$TMP_DIR"
+TMP_DIR=""
 
 # Clean up local backups older than $DAYS_TO_KEEP days
 find "$BACKUP_DIR" -name "*.tar.gz" -mtime +"$DAYS_TO_KEEP" -delete

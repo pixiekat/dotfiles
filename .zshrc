@@ -71,6 +71,34 @@ ENABLE_CORRECTION="true"
 # Example format: plugins=(rails git textmate ruby lighthouse)
 # Add wisely, as too many plugins slow down shell startup.
 
+# Shared bash+zsh helpers (_has, service_exists). Loaded FIRST, because
+# the zsh profiles below, ~/.aliases and ~/.functions all use them.
+if [[ -f "$HOME/.config/shell/helpers.sh" ]]; then
+    source "$HOME/.config/shell/helpers.sh"
+else
+    # Graceful fallback (link not made yet on this box): warn once, and
+    # define slower-but-correct stand-ins so every check still works.
+    print -u2 "zshrc: ~/.config/shell/helpers.sh missing -- run pixiekat-dotfiles-link"
+    _has() { [ -x "$(command -v -- "$1" 2>/dev/null)" ]; }
+    service_exists() { systemctl cat -- "$1.service" >/dev/null 2>&1; }
+fi
+
+#######################################################################
+# _zshrc_debug -- startup chatter, only when you ask for it.
+#
+# Silent by default, so new terminals are clean. To see what got picked
+# (hostname, profile, theme) for one shell:
+#     DOTFILES_DEBUG=1 zsh
+# Real problems (unknown profile, missing theme) still always print.
+#
+# @param  $*  message, printed to stderr with a "zshrc:" prefix
+#######################################################################
+_zshrc_debug() {
+    if [[ -n "$DOTFILES_DEBUG" ]]; then
+        print -u2 "zshrc: $*"
+    fi
+}
+
 # Profile selection precedence:
 #   1. TERM_PROFILE from the environment (Konsole exports it) -- explicit wins.
 #   2. Otherwise map by hostname -- headless boxes (Hetzner, no Konsole to
@@ -85,8 +113,8 @@ if [[ -z "$TERM_PROFILE" ]]; then
         *)                  TERM_PROFILE="default" ;;
     esac
 fi
-print -u2 "zshrc: hostname is '$HOST'"
-print -u2 "zshrc: TERM_PROFILE is set to '$TERM_PROFILE'"
+_zshrc_debug "hostname is '$HOST'"
+_zshrc_debug "TERM_PROFILE is set to '$TERM_PROFILE'"
 
 # Directory holding per-profile config fragments. Keeping these as separate
 # sourced files (rather than one giant if-block) means each "world" is
@@ -112,7 +140,7 @@ case "$TERM_PROFILE" in
   work)
     # Harvard/Alicanto + the Hetzner dev box: Acquia aliases, Drupal drush
     # shortcuts, docker, git -- whatever keeps you from fat-fingering a deploy.
-    print -u2 "zshrc: loading work profile"
+    _zshrc_debug "loading work profile"
     source "$ZSH_PROFILE_DIR/work.zsh"
     # dropped: git-commit (shadows the `test` builtin) and git-prompt
     # (redundant -- oh-my-posh renders the git segment, not an omz theme).
@@ -128,7 +156,7 @@ case "$TERM_PROFILE" in
     ;;
   katy)
     # Home box energy: docker aliases (dps!), WoW-adjacent nonsense, the fun.
-    print -u2 "zshrc: loading personal profile"
+    _zshrc_debug "loading personal profile"
     source "$ZSH_PROFILE_DIR/personal.zsh"
     personal_plugins=()
     # defaults first, then the personal-only plugins appended after them.
@@ -208,10 +236,10 @@ fi
 # We check the theme JSON actually exists (not just that $theme_name is set) so a
 # missing file -- e.g. a theme present locally but not yet on this box -- degrades
 # to oh-my-posh's built-in default with a warning, instead of a broken prompt.
-if [ -x "$(command -v oh-my-posh)" ]; then
+if _has oh-my-posh; then
     theme_file="$HOME/.cache/oh-my-posh/themes/${theme_name}.omp.json"
     if [ -n "$theme_name" ] && [ -f "$theme_file" ]; then
-        print -u2 "zshrc: oh-my-posh theme set to $theme_name"
+        _zshrc_debug "oh-my-posh theme set to $theme_name"
         eval "$(oh-my-posh init zsh --config "$theme_file")"
     else
         print -u2 "zshrc: oh-my-posh theme '$theme_name' not found at $theme_file -- using oh-my-posh default"
@@ -219,11 +247,10 @@ if [ -x "$(command -v oh-my-posh)" ]; then
     fi
 fi
 
-# NVM environment
-if [ -d "$HOME/.nvm" ]; then
-    export NVM_DIR="$HOME/.nvm"
-    [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
-fi
+# NVM: no longer loaded here. That one line was ~0.95s of every new
+# terminal. ~/.profile now puts the default node on PATH directly, and
+# ~/.functions defines a stand-in `nvm` that loads the real one on first
+# use. See the NVM block in ~/.profile for how.
 
 #######################################################################
 # _zoom_reset -- nuclear option: wipe ALL of Zoom's local data.
@@ -259,9 +286,8 @@ _zoom_reset() {
     fi
 }
 
-if [ -d $HOME/.cargo ]; then
-    . "$HOME/.cargo/env"
-fi
+# Cargo/Rust env: loaded by ~/.profile (sourced further up), so it isn't
+# repeated here. It used to be loaded in three places.
 
 #compdef weathr
 
@@ -313,7 +339,7 @@ else
 fi
 
 # does bleep exist?
-if [ -x "$(command -v thebleep)" ]; then
+if _has thebleep; then
     # if so, define a function that wraps it and preserves the exit code of the last command.
     bleep() {
         TB_EXIT=$?;

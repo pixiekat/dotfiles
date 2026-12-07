@@ -55,13 +55,63 @@ if [ -f "$HOME/.deno/env" ]; then
     . "$HOME/.deno/env"
 fi
 
-# Add symfonycli to PATH
-if [ -d "$HOME/.symfony5/bin" ]; then
-    PATH="$HOME/.symfony5/bin:$PATH"
-fi
-
 if [ -d "$HOME/.config/symfony-cli/bin" ]; then
     PATH="$HOME/.config/symfony-cli/bin:$PATH"
+fi
+
+#######################################################################
+# NVM, the fast way: put the DEFAULT node on PATH without loading nvm.
+#
+# Loading nvm.sh normally runs `nvm use default`, which was ~0.95s of a
+# ~1.05s zsh startup (measured with zprof). But all `nvm use` really does
+# for a new shell is put one folder on PATH. nvm's aliases are plain text
+# files, so we can follow them ourselves in a few microseconds:
+#
+#   alias/default      -> "lts/*"
+#   alias/lts/*        -> "lts/krypton"
+#   alias/lts/krypton  -> "v24.14.0"
+#   => PATH += $NVM_DIR/versions/node/v24.14.0/bin
+#
+# node, npm, npx and your global npm tools work straight away. The real
+# nvm is loaded the first time you type `nvm` (see the nvm() stand-in in
+# ~/.functions).
+#
+# POSIX sh only (no [[ ]], no arrays): dash reads this at graphical
+# login, which is also why GUI-launched apps (VS Code) now see node.
+#
+# @see https://github.com/nvm-sh/nvm#manual-install
+#######################################################################
+if [ -d "$HOME/.nvm" ]; then
+    export NVM_DIR="$HOME/.nvm"
+
+    # Follow the alias chain, max 5 hops (a loop guard, in case two
+    # aliases ever point at each other).
+    _nvm_v="default"
+    _nvm_hops=0
+    while [ -f "$NVM_DIR/alias/$_nvm_v" ] && [ "$_nvm_hops" -lt 5 ]; do
+        read -r _nvm_v < "$NVM_DIR/alias/$_nvm_v"
+        _nvm_hops=$((_nvm_hops + 1))
+    done
+
+    # Turn what's left into a folder. ${_nvm_v#v} strips a leading "v".
+    #   "24.14.0" -> exact match
+    #   "24" / "24.14" -> newest installed version that starts with it
+    #   "node", "stable", or nothing matched -> newest installed overall
+    _nvm_v="${_nvm_v#v}"
+    _nvm_bin=""
+    case "$_nvm_v" in
+        *.*.*) [ -d "$NVM_DIR/versions/node/v$_nvm_v/bin" ] && _nvm_bin="$NVM_DIR/versions/node/v$_nvm_v/bin" ;;
+        [0-9]*) _nvm_bin="$(ls -d "$NVM_DIR/versions/node/v$_nvm_v".* 2>/dev/null | sort -V | tail -n 1)/bin" ;;
+    esac
+    if [ ! -d "$_nvm_bin" ]; then
+        _nvm_bin="$(ls -d "$NVM_DIR"/versions/node/v* 2>/dev/null | sort -V | tail -n 1)/bin"
+    fi
+
+    # Only if it really exists (a box with nvm but no node installed yet)
+    [ -d "$_nvm_bin" ] && PATH="$_nvm_bin:$PATH"
+
+    # Tidy up: these were scratch variables, don't leave them in the shell.
+    unset _nvm_v _nvm_hops _nvm_bin
 fi
 
 # Add bash-games to PATH, if they exist.
@@ -80,11 +130,21 @@ fi
 #      ~/.profile at graphical login -- from parsing bash/zsh-only syntax such
 #      as hyphenated function names (pixiekat-*), which dash rejects outright.
 # Interactive zsh/bash accept that syntax fine, so our names stay ergonomic.
+#
+# Also skipped when:
+#   - in BASH: near the top of this file, bash already sourced ~/.bashrc,
+#     which loads all four of these itself. Loading them here too meant
+#     every login bash read them twice.
+#   - _PROFILE_ENV_ONLY is set: ~/.zprofile wants PATH early but leaves
+#     the aliases for ~/.zshrc to load after Oh My Zsh.
+# So in practice this block runs for zsh, via `source ~/.profile` in .zshrc.
 case "$-" in
   *i*)
-    [ -f "$HOME/.aliases" ]           && . "$HOME/.aliases"
-    [ -f "$HOME/.functions" ]         && . "$HOME/.functions"
-    [ -f "$HOME/.aliases_private" ]   && . "$HOME/.aliases_private"
-    [ -f "$HOME/.functions_private" ] && . "$HOME/.functions_private"
+    if [ -z "$BASH_VERSION" ] && [ -z "$_PROFILE_ENV_ONLY" ]; then
+      [ -f "$HOME/.aliases" ]           && . "$HOME/.aliases"
+      [ -f "$HOME/.functions" ]         && . "$HOME/.functions"
+      [ -f "$HOME/.aliases_private" ]   && . "$HOME/.aliases_private"
+      [ -f "$HOME/.functions_private" ] && . "$HOME/.functions_private"
+    fi
     ;;
 esac

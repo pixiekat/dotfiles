@@ -98,7 +98,7 @@ DOTFILES=(
     .config/composer/config.json
     .config/composer/composer.json
     .config/hyfetch.json
-    .config/zsh/profiles/shared.zsh
+    .config/shell/helpers.sh
     .config/zsh/profiles/personal.zsh
     .config/zsh/profiles/work.zsh
     .config/zsh/profiles/default.zsh
@@ -386,6 +386,59 @@ for file in "${DOTFILES[@]}"; do
         success "Linked: $dest -> $src"
     fi
 
+done
+
+# ---------------------------------------------------------------------------
+
+
+# -- Migrations: retire files that left the repo ----------------------------
+#
+# When a file is removed from (or renamed in) the repo, the symlink this
+# script made for it stays behind in $HOME, pointing at nothing. List the
+# old path here and every box tidies it up on its next run.
+#
+# Safety rules -- a path is only removed if ALL of these are true:
+#   1. it's a SYMLINK (-L). a real file is never touched; it may be
+#      something you made by hand.
+#   2. it points INTO one of our dotfiles repos. readlink (no -f) gives
+#      the link's literal target, and the case pattern checks its prefix,
+#      so a link some other tool made at the same path is left alone.
+# `unlink` removes just the link, never what it points at, and isn't
+# affected by an `rm -i` alias. Already gone? Silently nothing to do, so
+# the list is safe to leave here forever.
+#
+# Add new entries at the bottom, with a note on why/when, e.g.:
+#     .old/path   # 2026-12: replaced by .new/path
+RETIRED=(
+    .config/zsh/profiles/shared.zsh   # 2026-12: service_exists moved to .config/shell/helpers.sh
+)
+
+for file in "${RETIRED[@]}"; do
+    old="$HOME/$file"
+
+    # Rule 1: only symlinks. ! -L also covers "nothing there any more".
+    [[ -L "$old" ]] || continue
+
+    # Rule 2: only links that point into our repos.
+    target="$(readlink "$old")"
+    case "$target" in
+        "$DOTFILES_DIR"/*) ;;
+        "$DOTFILES_PRIVATE_DIR"/*)
+            # guard: an empty DOTFILES_PRIVATE_DIR would make this "/*",
+            # which matches EVERY absolute path
+            [[ -n "$DOTFILES_PRIVATE_DIR" ]] || { warn "Not ours, leaving it: $old -> $target"; continue; }
+            ;;
+        *)
+            warn "Retired path is a symlink we didn't make, leaving it: $old -> $target"
+            continue
+            ;;
+    esac
+
+    if [[ "$IS_DRY_RUN" == "True" ]]; then
+        info "[DRY RUN] Would remove retired link: $old -> $target"
+    else
+        unlink "$old" && success "Removed retired link: $old"
+    fi
 done
 
 # ---------------------------------------------------------------------------

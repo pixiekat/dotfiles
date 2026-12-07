@@ -1,14 +1,3 @@
-# helper function to resolve a service name to a docker compose directory
-_pixiekat_dc_resolve_dir() {
-  local service=$1
-  case $service in
-    mailpit)  echo "mailpit" ;;
-    rustdesk) echo "rustdesk-server-docker" ;;
-    ollama)   echo "ollama" ;;
-    *) echo "Unknown service: $service" >&2; return 1 ;;
-  esac
-}
-
 _pixiekat_resolve_dotfiles_dir() {
   # return the path to the dotfiles directory
   # if ~/webdev/projects exists then we assume we're on a local machine and want to clone to ~/webdev/projects/codeberg/pixiekat/dotfiles to keep it separate from the home directory and avoid accidentally messing with it, but if that path doesn't exist we assume we're on the server and clone directly to ~/dotfiles
@@ -21,15 +10,42 @@ _pixiekat_resolve_dotfiles_dir() {
   echo "$dotfiles_dir"
 }
 
-# epgfind - search several iptv-org sites by channel NAME.
-# Usage:  pixiekat-epgfind "bbc one|itv"
+#######################################################################
+# pixiekat-epgfind -- search several iptv-org sites by channel NAME.
+#
+# usage: pixiekat-epgfind "bbc one|itv"
+#
 # To add a site, just add its name to the list. No backslashes to break.
+#
+# How the search text gets into the container: as ENVIRONMENT variables
+# (docker run -e), NOT pasted into the sh -c script. The script is in
+# single quotes, so OUR shell leaves it alone and $Q / $SITES are only
+# expanded by the container's sh, where they're plain values. A channel
+# name with a ' or " in it (Children's BBC, "Weird Al") can't break the
+# quoting or sneak extra commands in.
+#
+# @param  $1  extended regex to match against channel names (case-insensitive)
+# @return 1 if no search given, otherwise grep's status (0 = found something)
+# @see    https://github.com/iptv-org/epg
+#
+# changelog:
+#   - security/fixed: $1 was spliced into the sh -c string, so a quote in
+#     the search broke the command (or ran whatever came after it).
+#   - added: usage message when called with no search.
+#######################################################################
 pixiekat-epgfind() {
+    if [ -z "$1" ]; then
+        echo "usage: pixiekat-epgfind \"bbc one|itv\"" >&2
+        return 1
+    fi
+
     local sites="freeview.co.uk tvguide.com tvpassport.com i.mjh.nz pluto.tv plex.tv xumo.tv distro.tv"
-    docker run --rm --entrypoint sh ghcr.io/iptv-org/epg:master -c "
-        for site in $sites; do
-            grep -iE '>(${1})[^<]*<' /epg/sites/\$site/*.channels.xml
-        done"
+
+    # $SITES is left unquoted in the for on purpose: we WANT it split on spaces.
+    docker run --rm -e Q="$1" -e SITES="$sites" --entrypoint sh ghcr.io/iptv-org/epg:master -c '
+        for site in $SITES; do
+            grep -iE ">($Q)[^<]*<" /epg/sites/"$site"/*.channels.xml
+        done'
 }
 
 
@@ -87,21 +103,66 @@ _pixiekat_doctrine_preflight() {
   fi
 }
 
-# adds a given site to vpn-exclusions.txt on the local network filterlist. Usage: pixiekat-add-vpn-exclusion example.com
-# use to quickly add a site without having to add -> commit -> push to the filterlist repo then pull on the server
+#######################################################################
+# pixiekat-add-vpn-exclusion -- add a domain to vpn-exclusions.txt on the
+# local network filterlist.
+#
+# Quick way to add a site without add -> commit -> push to the filterlist
+# repo and then pulling on the server.
+#
+# usage: pixiekat-add-vpn-exclusion example.com
+#
+# @param  $1  domain name (letters, digits, dots, hyphens; must have a TLD)
+# @return 0 = added, or already there (nothing to do);
+#         1 = bad/missing domain, or the file isn't there / couldn't be written
+#
+# changelog:
+#   - added: domain validation. this file is read by the VPN, so a typo,
+#     a pasted URL (https://...), or a stray space would have gone straight in.
+#   - added: duplicate check, so adding twice doesn't add two lines.
+#   - changed: lowercases the domain (DNS is case-insensitive) so
+#     Example.com and example.com count as the same entry.
+#
+# @deprecated in future passes, we can remove this. handling the
+#             filterlist in the filterlists git repo with a script is better.
+# @see        vpn-exclusions-* aliases in .aliases
+#######################################################################
 pixiekat-add-vpn-exclusion() {
+  local file="/var/www/html/filterlists/vpn-exclusions.txt"
+  local domain
+
+  # same nudge pattern as apt-install-no-recommends in .aliases
+  echo "⚠️ pixiekat-add-vpn-exclusion is deprecated; manage vpn-exclusions.txt in the filterlists repo instead" >&2
+
   if [ -z "$1" ]; then
-    echo "Usage: pixiekat-add-vpn-exclusion example.com"
-    return 1
-  fi
-  # also worth checking the file exists before appending
-  if [ ! -f /var/www/html/filterlists/vpn-exclusions.txt ]; then
-    echo "VPN exclusions file not found."
+    echo "Usage: pixiekat-add-vpn-exclusion example.com" >&2
     return 1
   fi
 
-  echo "$1" | sudo tee -a /var/www/html/filterlists/vpn-exclusions.txt > /dev/null
-  echo "Added $1 to VPN exclusions."
+  # lowercase with tr: works in bash AND zsh
+  domain="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+
+  # labels of [a-z0-9-] separated by dots, ending in a 2+ letter TLD.
+  # rejects URLs, paths, spaces, and anything else that isn't a bare domain.
+  if [[ ! "$domain" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]]; then
+    echo "'$1' doesn't look like a bare domain (e.g. example.com, no https:// or /path)." >&2
+    return 1
+  fi
+
+  # also worth checking the file exists before appending
+  if [ ! -f "$file" ]; then
+    echo "VPN exclusions file not found: $file" >&2
+    return 1
+  fi
+
+  # -q quiet, -x whole line, -F fixed string (dots aren't regex wildcards)
+  if grep -qxF -- "$domain" "$file"; then
+    echo "$domain is already in the VPN exclusions."
+    return 0
+  fi
+
+  printf '%s\n' "$domain" | sudo tee -a "$file" > /dev/null || return 1
+  echo "Added $domain to VPN exclusions."
 }
 
 # doctrine functions
@@ -131,38 +192,331 @@ pixiekat-doctrine-force() {
   $php_cmd bin/console doctrine:schema:update --force
 }
 
-if [ -x "$(command -v docker)" ]; then
-    # docker compose functions
-    pixiekat-dcup() {
-    local dir
-    dir=$(_pixiekat_dc_resolve_dir "$1") || return 1
-    docker compose -f ~/webdev/projects/docker/$dir/docker-compose.yml up -d
-    }
+#######################################################################
+# Docker compose stacks: one bulk command + descriptive per-stack ones.
+#
+#   pixiekat-dc <stack|all> <action> [extra args]     the bulk command
+#   <stack>-<action> [extra args]                     the friendly names
+#
+#   e.g.  pixiekat-dc all update      pull new images + restart everything
+#         pixiekat-dc all status      what's running, across every stack
+#         rustdesk-update             same, just for rustdesk
+#         ersatztv-tail-logs          follow ersatztv's last 3 minutes of logs
+#         pixiekat-dc --help          actions + the stacks found on THIS box
+#
+# HOW IT FITS TOGETHER
+#   1. The STACK TABLE (bottom of this block) lists each stack's friendly
+#      name and the folder name(s) it might have under PIXIEKAT_DOCKER_ROOT.
+#   2. At shell start, _pixiekat_dc_register checks those folders for a
+#      compose file. Found: the stack is recorded in _PIXIEKAT_DC_STACKS
+#      and gets one tiny <stack>-<action> wrapper per action. Not found:
+#      nothing is defined, so each box only gets commands for the stacks
+#      it actually runs. No hostnames needed.
+#   3. Every wrapper just calls pixiekat-dc, so ALL the real logic lives in
+#      one place (DRY): fix or add an action there, and every stack has it.
+#
+# Startup cost: a few file tests + builtin evals, no forks, no docker
+# daemon calls. (Measured in the session that added it.)
+#
+# @see https://docs.docker.com/compose/reference/
+#
+# changelog:
+#   - added: replaces pixiekat-dcup/down/stop/start/pull, which only knew
+#     3 stacks and looked for "rustdesk-server-docker" -- a folder that
+#     exists on neither box (tyrande: rustdesk-server, naelaedra: rustdesk).
+#   - added: replaces the hand-written ersatztv-* helpers in personal.zsh.
+#     same names, same behaviour, now available for every stack.
+#######################################################################
 
-    pixiekat-dcdown() {
-    local dir
-    dir=$(_pixiekat_dc_resolve_dir "$1") || return 1
-    docker compose -f ~/webdev/projects/docker/$dir/docker-compose.yml down
-    }
+# Where the stack folders live. Override per box with an env var if needed.
+PIXIEKAT_DOCKER_ROOT="${PIXIEKAT_DOCKER_ROOT:-$HOME/webdev/projects/docker}"
 
-    pixiekat-dcstop() {
-    local dir
-    dir=$(_pixiekat_dc_resolve_dir "$1") || return 1
-    docker compose -f ~/webdev/projects/docker/$dir/docker-compose.yml stop
-    }
+# Registry of stacks found on this box: one "name /path/to/compose.yml"
+# per line. Plain newline-separated text (not an array) because bash and
+# zsh index arrays differently; a `while read` loop works the same in both.
+_PIXIEKAT_DC_STACKS=""
 
-    pixiekat-dcstart() {
-    local dir
-    dir=$(_pixiekat_dc_resolve_dir "$1") || return 1
-    docker compose -f ~/webdev/projects/docker/$dir/docker-compose.yml start
-    }
+# Every action, in --help order. The named wrappers are generated from
+# this list, so adding an action = add it here + a case in pixiekat-dc.
+_PIXIEKAT_DC_ACTIONS="up down start stop restart ups-and-downs pull update status tail-logs bash open-folder edit-compose"
 
-    pixiekat-dcpull() {
-    local dir
-    dir=$(_pixiekat_dc_resolve_dir "$1") || return 1
-    docker compose -f ~/webdev/projects/docker/$dir/docker-compose.yml pull
-    }
+# Actions that make sense across ALL stacks at once. The others are
+# interactive (follow logs, open a shell, an editor, a file manager),
+# and running eleven of those in a row isn't what anyone means.
+_PIXIEKAT_DC_BULK_ACTIONS="up down start stop restart ups-and-downs pull update status"
+
+#######################################################################
+# pixiekat-dc -- run a compose action on one stack, or on all of them.
+#
+# usage: pixiekat-dc <stack|all> <action> [extra args for docker compose]
+#        pixiekat-dc --help
+#
+# actions:
+#   up              start the stack in the background (up -d)
+#   down            stop AND remove its containers (volumes are kept)
+#   start / stop    start or stop existing containers, without removing them
+#   restart         quick restart of the containers (no recreate)
+#   ups-and-downs   down, then up -d: full recreate, picks up compose edits
+#   pull            download newer images (doesn't restart anything)
+#   update          pull, then up -d: the "get me the latest" button
+#   status          what's running (docker compose ps)
+#   tail-logs       follow logs from the last 3 minutes
+#   bash            shell into a service: bash if it has it, else sh.
+#                   first service in the compose file, unless you name one:
+#                   rustdesk-bash hbbr
+#   open-folder     open the stack's folder in your file manager
+#   edit-compose    open its compose file in $EDITOR (nano by default)
+#
+# docker compose -f <file> uses the file's folder as the project folder,
+# so no cd is needed and your terminal stays where it was.
+#
+# @param  $1  stack name (see --help for the ones on this box), or "all"
+# @param  $2  action (above)
+# @param  $@  anything else is passed on to docker compose
+# @return docker compose's exit status; for "all", 1 if ANY stack failed;
+#         1 for an unknown stack/action
+#######################################################################
+pixiekat-dc() {
+    local stack="$1" action="$2"
+
+    # --- help -------------------------------------------------------------
+    if [ -z "$stack" ] || [ "$stack" = "-h" ] || [ "$stack" = "--help" ]; then
+        echo "usage: pixiekat-dc <stack|all> <action> [extra docker compose args]"
+        echo "       or the short form: <stack>-<action>   (e.g. rustdesk-update)"
+        echo
+        echo "actions: $_PIXIEKAT_DC_ACTIONS"
+        echo "  for 'all': $_PIXIEKAT_DC_BULK_ACTIONS"
+        echo
+        echo "stacks on this box (under $PIXIEKAT_DOCKER_ROOT):"
+        if [ -z "$_PIXIEKAT_DC_STACKS" ]; then
+            echo "  (none found)"
+        else
+            printf '%s\n' "$_PIXIEKAT_DC_STACKS" | while IFS=' ' read -r n f; do
+                printf '  %-12s %s\n' "$n" "$f"
+            done
+        fi
+        [ -n "$stack" ]   # status: 0 if help was asked for, 1 if args were missing
+        return
+    fi
+    shift 2 2>/dev/null || shift $#
+
+    # --- is it a real action? ---------------------------------------------
+    # The spaces around both sides make it a whole-word match, so "up"
+    # doesn't match inside "ups-and-downs".
+    case " $_PIXIEKAT_DC_ACTIONS " in
+        *" $action "*) ;;
+        *)
+            echo "pixiekat-dc: unknown action '$action' (try pixiekat-dc --help)" >&2
+            return 1
+            ;;
+    esac
+
+    # --- all: loop over every stack on this box ------------------------------
+    if [ "$stack" = "all" ]; then
+        case " $_PIXIEKAT_DC_BULK_ACTIONS " in
+            *" $action "*) ;;
+            *)
+                echo "pixiekat-dc: '$action' is one-stack-at-a-time (it's interactive)." >&2
+                echo "  bulk actions: $_PIXIEKAT_DC_BULK_ACTIONS" >&2
+                return 1
+                ;;
+        esac
+
+        # Carry on past a failure so one broken stack doesn't stop the
+        # rest updating, but remember it and report at the end.
+        local n f failed=""
+        while IFS=' ' read -r n f; do
+            [ -n "$n" ] || continue
+            echo "=== $n: $action"
+            # </dev/null: docker reading stdin here would eat the rest of
+            # the list this loop is reading from.
+            pixiekat-dc "$n" "$action" "$@" </dev/null || failed="$failed $n"
+        done <<EOF
+$_PIXIEKAT_DC_STACKS
+EOF
+        if [ -n "$failed" ]; then
+            echo "pixiekat-dc: '$action' failed for:$failed" >&2
+            return 1
+        fi
+        return 0
+    fi
+
+    # --- one stack: look up its compose file --------------------------------
+    local file="" n f
+    while IFS=' ' read -r n f; do
+        if [ "$n" = "$stack" ]; then file="$f"; break; fi
+    done <<EOF
+$_PIXIEKAT_DC_STACKS
+EOF
+    if [ -z "$file" ]; then
+        echo "pixiekat-dc: no stack called '$stack' on this box (try pixiekat-dc --help)" >&2
+        return 1
+    fi
+
+    # ${file%/*} = everything before the last "/", i.e. the folder.
+    local dir="${file%/*}"
+
+    case "$action" in
+        up)            docker compose -f "$file" up -d "$@" ;;
+        down)          docker compose -f "$file" down "$@" ;;
+        start)         docker compose -f "$file" start "$@" ;;
+        stop)          docker compose -f "$file" stop "$@" ;;
+        restart)       docker compose -f "$file" restart "$@" ;;
+        pull)          docker compose -f "$file" pull "$@" ;;
+        status)        docker compose -f "$file" ps "$@" ;;
+        tail-logs)     docker compose -f "$file" logs -f --since 3m "$@" ;;
+        open-folder)   xdg-open "$dir" ;;
+        edit-compose)  ${EDITOR:-nano} "$file" ;;
+
+        ups-and-downs|update)
+            # update = pull first. && means a failed pull stops here,
+            # rather than restarting on old images and hiding the error.
+            if [ "$action" = "update" ]; then
+                docker compose -f "$file" pull "$@" || return 1
+            fi
+            if [ "$action" = "ups-and-downs" ]; then
+                docker compose -f "$file" down || return 1
+            fi
+            docker compose -f "$file" up -d "$@" || {
+                echo "Something went wrong :(" >&2
+                return 1
+            }
+            echo "Done! Run '$stack-tail-logs' to watch it come up."
+            ;;
+
+        bash)
+            # Which service? The one you named, else the first listed in the
+            # compose file (`config --services` prints one per line).
+            local service="$1"
+            if [ -z "$service" ]; then
+                service="$(docker compose -f "$file" config --services | head -n 1)"
+            fi
+            # Prefer bash, fall back to sh (alpine-based images have no bash).
+            docker compose -f "$file" exec "$service" \
+                sh -c 'command -v bash >/dev/null && exec bash || exec sh'
+            ;;
+    esac
+}
+
+#######################################################################
+# _pixiekat_dc_register -- add a stack if it's on this box, and generate
+# its <name>-<action> commands.
+#
+# usage: _pixiekat_dc_register <name> "<folder> [other folder names...]"
+#
+# Folder names are tried in order (under PIXIEKAT_DOCKER_ROOT) and the
+# first one holding a compose file wins, which is how "rustdesk" finds
+# rustdesk-server/ on tyrande and rustdesk/ on naelaedra.
+#
+# The folders come in as ONE space-separated string, because that's how
+# they arrive from a PIXIEKAT_DC_TABLE line (see the loader below).
+#
+# The wrappers are made with eval, so the name is checked first: only
+# lowercase letters, digits and hyphens, nothing a shell would treat as
+# code. (The table is ours, but belt and braces.)
+# `function name { ... }` is used instead of `name() { ... }` because
+# zsh would expand an alias of the same name inside the latter.
+#
+# @param  $1  friendly stack name (becomes the command prefix)
+# @param  $2  candidate folder names, space-separated, most likely first
+# @return 0 if registered (or already was), 1 if not on this box / bad name
+#######################################################################
+_pixiekat_dc_register() {
+    local name="$1" rest="$2 " folder candidate file="" action
+
+    case "$name" in
+        ""|*[!a-z0-9-]*) echo "_pixiekat_dc_register: bad stack name '$name'" >&2; return 1 ;;
+    esac
+
+    # Already registered (e.g. ~/.zshrc sourced twice by hand)? Done.
+    # The newlines on both sides make it a whole-line prefix match.
+    case "
+$_PIXIEKAT_DC_STACKS" in
+        *"
+$name "*) return 0 ;;
+    esac
+
+    # First folder with a compose file in it wins, checking file names in
+    # Compose's own preference order. Same front-peeling walk as below
+    # (works in bash and zsh, no forks).
+    while [ -n "$rest" ] && [ -z "$file" ]; do
+        folder="${rest%% *}"
+        rest="${rest#* }"
+        [ -n "$folder" ] || continue
+        for candidate in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+            if [ -f "$PIXIEKAT_DOCKER_ROOT/$folder/$candidate" ]; then
+                file="$PIXIEKAT_DOCKER_ROOT/$folder/$candidate"
+                break
+            fi
+        done
+    done
+    [ -n "$file" ] || return 1
+
+    # record it (newline-separated: see _PIXIEKAT_DC_STACKS above)
+    _PIXIEKAT_DC_STACKS="${_PIXIEKAT_DC_STACKS:+$_PIXIEKAT_DC_STACKS
+}$name $file"
+
+    # Generate the friendly names. \"\$@\" is escaped so it's expanded
+    # when you RUN the command, not now.
+    #
+    # Walking the space-separated list: `for x in $list` splits on spaces
+    # in bash but NOT in zsh, so we peel one word off the front at a time
+    # with parameter expansion instead -- same in both, and no forks:
+    #   ${rest%% *}  = everything before the first space (this word)
+    #   ${rest#* }   = everything after the first space  (the rest)
+    # (the trailing space added to rest makes the last word peel off too)
+    rest="$_PIXIEKAT_DC_ACTIONS "
+    while [ -n "$rest" ]; do
+        action="${rest%% *}"
+        rest="${rest#* }"
+        [ -n "$action" ] || continue
+        eval "function $name-$action { pixiekat-dc $name $action \"\$@\"; }"
+    done
+}
+
+# --- Load the stacks the profiles asked for ----------------------------------
+# Which stacks you get depends on the PROFILE, not this file. Each zsh
+# profile adds lines to PIXIEKAT_DC_TABLE (just data: they load before
+# this file, so they can't call _pixiekat_dc_register themselves):
+#
+#     personal.zsh  (Konsole "Katy",      TERM_PROFILE=katy)  home stacks
+#     work.zsh      (Konsole "Katherine", TERM_PROFILE=work)  dev stacks
+#
+# Line format:  <name> <folder> [alt folders...]
+# Then each one is only registered if its folder is on this box, so the
+# profile says WHAT you want and the box decides what's actually there.
+#
+# Bash and the default profile set no table, so they get pixiekat-dc
+# itself (and its --help) but no stacks.
+if _has docker && [ -n "$PIXIEKAT_DC_TABLE" ]; then
+    while read -r _dc_name _dc_folders; do
+        # skip blank lines and # comments in the table
+        case "$_dc_name" in ""|\#*) continue ;; esac
+        _pixiekat_dc_register "$_dc_name" "$_dc_folders"
+    done <<EOF
+$PIXIEKAT_DC_TABLE
+EOF
+    unset _dc_name _dc_folders
 fi
+
+#######################################################################
+# pixiekat-dcup / dcdown / dcstop / dcstart / dcpull
+#
+# @deprecated replaced by pixiekat-dc and the <stack>-<action> commands
+#             above. still work (now with the rustdesk folder fixed),
+#             but say so. remove in a future pass.
+#######################################################################
+_pixiekat_dc_deprecated() {
+    local old="$1" action="$2"
+    shift 2
+    echo "⚠️ $old is deprecated; use '${1:-<stack>}-$action' or 'pixiekat-dc ${1:-<stack>} $action'" >&2
+    pixiekat-dc "$1" "$action"
+}
+pixiekat-dcup()    { _pixiekat_dc_deprecated pixiekat-dcup    up    "$@"; }
+pixiekat-dcdown()  { _pixiekat_dc_deprecated pixiekat-dcdown  down  "$@"; }
+pixiekat-dcstop()  { _pixiekat_dc_deprecated pixiekat-dcstop  stop  "$@"; }
+pixiekat-dcstart() { _pixiekat_dc_deprecated pixiekat-dcstart start "$@"; }
+pixiekat-dcpull()  { _pixiekat_dc_deprecated pixiekat-dcpull  pull  "$@"; }
 
 #######################################################################
 # pixiekat-ytgrab — grab a youtube video by id, capped at a sane SD
@@ -244,7 +598,7 @@ fi
 #   - changed (earlier): options built as an array so every flag carries its
 #     own comment and quoting stays safe.
 #######################################################################
-if [ -x "$(command -v yt-dlp)" ]; then
+if _has yt-dlp; then
     pixiekat-ytgrab() {
         # --- defaults ---------------------------------------------------------
         local id=""
@@ -954,16 +1308,15 @@ winget() {
 
 # Internal helper: returns 0 (true) if a `claude` executable is on $PATH.
 #
-# Portable (bash + zsh), since ~/.profile sources this file in both.
-# `command -v` alone would also say yes to an alias or function called
-# claude (it prints "alias claude=..." for those), so we test that what it
-# printed is an executable FILE with -x.
+# Portable (bash + zsh) via _has from ~/.config/shell/helpers.sh, which
+# only counts real programs on $PATH (not aliases/functions) and doesn't
+# fork a subshell.
 #
 # changelog:
 #   - changed: was (( $+commands[claude] )), which is zsh-only and always
-#     false/broken in bash.
+#     false/broken in bash. now _has.
 _pixiekat-claude-installed() {
-    [ -x "$(command -v claude 2>/dev/null)" ]
+    _has claude
 }
 
 pixiekat-claude-install() {
@@ -1026,7 +1379,7 @@ pixiekat-claude-uninstall() {
 
 # Clone like normal, then set fileMode false in the new repo.
 # Usage: gclone <url> [folder]
-if [ -x "$(command -v git)" ]; then
+if _has git; then
     gclone() {
         git clone "$@" || return            # stop if the clone failed
         local dir="${2:-$(basename "$1" .git)}"   # folder name: 2nd arg, or derived from the URL
@@ -1035,7 +1388,7 @@ if [ -x "$(command -v git)" ]; then
 fi
 
 # does aptitude exist? (the function needs aptitude, not just apt)
-if [ -x "$(command -v aptitude)" ]; then
+if _has aptitude; then
     # follow the "why is this installed" chain up to its root
     # usage: the-whole-fucking-family-tree zip
     the-whole-fucking-family-tree() {
@@ -1065,5 +1418,33 @@ if [ -x "$(command -v aptitude)" ]; then
             pkg="$(echo "$result" | head -n 1 | awk '{print $2}')"
             depth=$((depth + 1))
         done
+    }
+fi
+
+#######################################################################
+# nvm -- lazy-loading stand-in for the real nvm.
+#
+# ~/.profile already put your default node on PATH (fast, no nvm), so
+# the ~1s nvm.sh load only happens the first time you actually TYPE nvm:
+#
+#   1. unset -f nvm   forget this stand-in...
+#   2. . nvm.sh       ...load the real nvm, which defines its own nvm().
+#                     --no-use skips its `nvm use default`: PATH already
+#                     has the default, so that'd just be the slow bit again.
+#   3. nvm "$@"       run what you asked for, with the REAL nvm now.
+#
+# After the first call it's the genuine article for the rest of that
+# shell. Works the same in bash and zsh.
+#
+# @param  $@  whatever you'd normally pass to nvm (use 22, ls, install ...)
+# @return nvm's own exit status; 1 if nvm isn't installed
+# @see    ~/.profile (the NVM block that sets PATH)
+#######################################################################
+if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+    nvm() {
+        unset -f nvm
+        # shellcheck source=/dev/null
+        . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" --no-use || return 1
+        nvm "$@"
     }
 fi

@@ -1,0 +1,41 @@
+#######################################################################
+# .gitignore -- a safety net for a PUBLIC repo.
+#
+# Secrets and machine-local files belong in dotfiles-private (linked in
+# by bin/install-dotfiles.sh), never here. These patterns make sure a
+# stray copy can't be committed by accident with `git add .` / `-A`.
+#
+# Need to force one through anyway? `git add -f <file>` (think first!)
+#
+# @see https://git-scm.com/docs/gitignore
+#######################################################################
+
+# --- private / machine-local config (lives in dotfiles-private) ----------
+.gitconfig.local
+.aliases_private
+.functions_private
+*_private
+*.private
+.claude/settings.local.json
+.claude/CLAUDE.md
+.claude/context/
+.ssh/
+
+# --- credentials, wherever they turn up ------------------------------------
+.env
+.env.*
+!.env.example
+.my.cnf
+.netrc
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+rclone.conf
+
+# --- editor / OS / backup cruft ---------------------------------------------
+*.bak
+*.swp
+*~
+.DS_Store
+.directory

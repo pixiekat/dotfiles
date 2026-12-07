@@ -1,7 +1,7 @@
 # vs code aliases, if code exists
 
 # first check if we have code-insiders and alias it to code, if code doesn't exist.
-if [ -x "$(command -v code-insiders)" ] && [ ! -x "$(command -v code)" ]; then
+if _has code-insiders && ! _has code; then
     alias code='code-insiders'
 fi
 
@@ -15,13 +15,19 @@ if which code &>/dev/null || which code-insiders &>/dev/null; then
 fi
 
 # sublime text aliases, if subl exists
-if [ -x "$(command -v subl)" ]; then
+if _has subl; then
     alias open-in-sublime='subl $(pwd) 2>/dev/null &'
 fi
 
 # Git Cola aliases
-if [ -x "$(command -v flatpak)" ]; then
-    if flatpak list --app | grep -q "git.cola" 2>/dev/null; then
+if _has flatpak; then
+    # Is the git-cola flatpak installed? Every installed flatpak app gets a
+    # launcher in an "exports/bin" folder (system-wide or per-user), so a
+    # quick file test answers it -- no `flatpak list` run on every new
+    # terminal. (-e follows the launcher symlink, so a half-removed app
+    # with a dangling launcher doesn't count.)
+    if [ -e /var/lib/flatpak/exports/bin/com.github.git_cola.git-cola ] \
+        || [ -e "$HOME/.local/share/flatpak/exports/bin/com.github.git_cola.git-cola" ]; then
         alias git-cola='flatpak run com.github.git_cola.git-cola cola 2>/dev/null'
         alias open-in-git-cola='flatpak run com.github.git_cola.git-cola cola --repo "$(pwd)" 2>/dev/null &'
     fi
@@ -35,55 +41,73 @@ if [ -x "$(command -v flatpak)" ]; then
     alias flatpak-outdated='flatpak remote-ls --updates'
 else
     # if flatpak doesn't exist, check if git-cola exists and add alias
-    if [ -x "$(command -v git-cola)" ]; then
+    if _has git-cola; then
         alias git-cola='git-cola 2>/dev/null'
         alias open-in-git-cola='git-cola --repo "$(pwd)" 2>/dev/null &'
     fi
 fi
 
-if [ -x "$(command -v php)" ]; then
+if _has php; then
     alias pixiekat-switch-php='sudo update-alternatives --config php'
 fi
 
 # does composer exist? if so, add some aliases
-if [ -x "$(command -v composer)" ]; then
+if _has composer; then
     #does php 8.2 exist? if so, add some aliases
-    if [ -x "$(command -v php8.2)" ]; then
+    if _has php8.2; then
         alias composer82='php8.2 /usr/local/bin/composer'
-        if [ -x "$(command -v acli)" ]; then
+        if _has acli; then
             alias acli82='/usr/bin/php8.2 /usr/local/bin/acli'
         fi
     fi
     #does php 8.3 exist? if so, add some aliases
-    if [ -x "$(command -v php8.3)" ]; then
+    if _has php8.3; then
         alias composer83='php8.3 /usr/local/bin/composer'
-        if [ -x "$(command -v acli)" ]; then
+        if _has acli; then
             alias acli83='/usr/bin/php8.3 /usr/local/bin/acli'
         fi
     fi
     #does php 8.4 exist? if so, add some aliases
-    if [ -x "$(command -v php8.4)" ]; then
+    if _has php8.4; then
         alias composer84='php8.4 /usr/local/bin/composer'
-        if [ -x "$(command -v acli)" ]; then
+        if _has acli; then
             alias acli84='/usr/bin/php8.4 /usr/local/bin/acli'
         fi
     fi
     #does php 8.5 exist? if so, add some aliases
-    if [ -x "$(command -v php8.5)" ]; then
+    if _has php8.5; then
         alias composer85='php8.5 /usr/local/bin/composer'
-        if [ -x "$(command -v acli)" ]; then
+        if _has acli; then
             alias acli85='/usr/bin/php8.5 /usr/local/bin/acli'
         fi
     fi
 fi
 
 # does docker exist?
-if [ -x "$(command -v docker)" ]; then
-    # use docker ps -a --filter "name=ollama" to determine if ollama container is running
-    if [ -n "$(docker ps -a --filter "name=ollama" --format '{{.Names}}')" ]; then
-        alias ollama-ls='docker exec -it ollama ollama ls'
-        alias ollama-run='docker exec -it ollama ollama run'
-    fi
+if _has docker; then
+    # ollama aliases: always defined when docker is here. They used to ask
+    # `docker ps` at startup whether an ollama container existed, which
+    # costs a daemon round-trip on EVERY new terminal, and can hang the
+    # prompt when the docker daemon is stopped. Now, if there's no ollama
+    # container, running the alias just tells you so:
+    #   "Error response from daemon: No such container: ollama"
+    alias ollama-ls='docker exec -it ollama ollama ls'
+    alias ollama-run='docker exec -it ollama ollama run'
+
+    ###
+    # Docker stacks for work (Konsole "Katherine" profile)
+    #
+    # Each line becomes <name>-up, -down, -update, -status, -tail-logs,
+    # -ups-and-downs, -bash, -open-folder, -edit-compose... plus
+    # `pixiekat-dc all <action>`. Shared machinery lives in ~/.functions;
+    # personal.zsh has the home list. Missing folders are skipped quietly.
+    #
+    # Format:  <name>  <folder under ~/webdev/projects/docker>  [alt folders]
+    ###
+    PIXIEKAT_DC_TABLE="${PIXIEKAT_DC_TABLE}
+mailpit  mailpit
+ollama   ollama
+"
 
     alias pixiekat-docker-ps='docker ps'
     alias pixiekat-docker-compose-dev="docker compose -f docker-compose.yml -f docker-compose.dev.yml"
@@ -108,9 +132,9 @@ if [ -f /etc/hosts ]; then
 fi
 
 # if dnf or yum exists and apt does not, alias to apt for memory reasons.
-if [ -x "$(command -v dnf)" ] && [ ! -x "$(command -v apt)" ]; then
+if _has dnf && ! _has apt; then
     alias apt='sudo dnf'
-elif [ -x "$(command -v yum)" ] && [ ! -x "$(command -v apt)" ]; then
+elif _has yum && ! _has apt; then
     alias apt='sudo yum'
 fi
 

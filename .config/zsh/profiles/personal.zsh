@@ -1,10 +1,8 @@
-# Like PHP's include_once
-source "${0:A:h}/shared.zsh"
-# ${0:A:h} = "the directory this file lives in" (absolute path, :h = head/dirname),
-# so it works no matter where you run the shell from.
+# (shared.zsh, which only held service_exists, is gone: that now lives in
+# ~/.config/shell/helpers.sh, loaded by .zshrc before any profile.)
 
 # hyfetch, if exists, aliases
-if [ -x "$(command -v hyfetch)" ]; then
+if _has hyfetch; then
     alias blahajfetch='hyfetch -p transgender'
     alias hy-effable-husbands='hyfetch -p nonbinary'
     alias ineffable-husbands='hy-effable-husbands'
@@ -18,7 +16,7 @@ fi
 ###
 # Jellyfin aliases & functions
 ###
-if [ -x "$(command -v jellyfin)" ]; then
+if _has jellyfin; then
 
     # ── Database backup ─────────────────────────────────────────────
     # Usage: jellyfin-backup-db [label]
@@ -83,37 +81,29 @@ if [ -x "$(command -v jellyfin)" ]; then
 
 fi
 
-# does docker exist with a container named 'ersatztv'?
-if [ -x "$(command -v docker)" ] \
-    && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q '^ersatztv$'; then
-    typeset -g ERSATZTV_DOCKER_CONTAINER_NAME="ersatztv"
-    typeset -g ERSATZTV_DOCKER_FOLDER="$HOME/webdev/projects/docker/ersatztv"
-
-    # tail the logs for the past 3 minutes
-    alias ersatztv-tail-logs='docker logs -f --since 3m "$ERSATZTV_DOCKER_CONTAINER_NAME" 2>&1'
-
-    # Restart the whole compose stack: down, then up -d
-    ersatztv-ups-and-downs() {
-        # The ( ) runs this in a SUBSHELL: the cd happens in a child process,
-        # so your terminal never leaves the directory you were in. No need
-        # to save and restore $PWD by hand.
-        (
-            cd "$ERSATZTV_DOCKER_FOLDER" || exit 1
-            docker compose down && docker compose up -d
-        ) || { echo "Something went wrong :(" >&2; return 1; }
-
-        echo "Done! Run 'ersatztv-tail-logs' to watch it come up."
-    }
-
-    # bash into the ersatztv container (for debugging, etc)
-    alias ersatztv-bash='docker exec -it "$ERSATZTV_DOCKER_CONTAINER_NAME" sh -c "command -v bash >/dev/null && exec bash || exec sh"'
-
-    # open the docker folder
-    alias ersatztv-open-folder='xdg-open "$ERSATZTV_DOCKER_FOLDER"'
-
-    # edit the docker-compose.yml file
-    alias ersatztv-edit-compose='${EDITOR:-nano} "$ERSATZTV_DOCKER_FOLDER/docker-compose.yml"'
-fi
+###
+# Docker stacks for home (Konsole "Katy" profile)
+#
+# Each line below becomes a set of commands: <name>-up, -down, -update,
+# -status, -tail-logs, -ups-and-downs, -bash, -open-folder, -edit-compose...
+# plus `pixiekat-dc all <action>` across all of them. The machinery is
+# shared in ~/.functions (so work.zsh can have its own list); this is just
+# the list. A stack whose folder isn't on this box is skipped quietly.
+#
+# Format:  <name>  <folder under ~/webdev/projects/docker>  [alt folders]
+#
+# (ErsatzTV's commands keep their old names: ersatztv-tail-logs,
+# ersatztv-ups-and-downs, ersatztv-bash, ersatztv-open-folder,
+# ersatztv-edit-compose. They used to be hand-written here.)
+###
+PIXIEKAT_DC_TABLE="${PIXIEKAT_DC_TABLE}
+archivebox   archivebox
+epg          epg
+ersatztv     ersatztv
+weatherstar  weatherstar
+rustdesk     rustdesk-server rustdesk
+"
+# rustdesk: the folder is rustdesk-server/ on tyrande, rustdesk/ on naelaedra
 
 # Note: package-manager judgement moved to default.zsh so every profile
 # (work included >:3) gets roasted, not just this one.
