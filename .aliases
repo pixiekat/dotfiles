@@ -94,6 +94,7 @@ fi
 if _has apt; then
     alias apt-check-outdated="sudo apt update && apt list --upgradable"
     alias apt-upgrade-no-recommends="sudo apt install --only-upgrade --no-install-recommends"
+    alias apt-upgrade-safe-no-recommends="sudo apt install --only-upgrade --no-install-recommends --no-remove"
     alias apt-upgrade-php='sudo apt install --only-upgrade --no-install-recommends "^php"'
     alias apt-upgrade-apache='sudo apt install --only-upgrade --no-install-recommends "^apache"'
     alias apt-update-browsers='sudo apt install --only-upgrade "^vivaldi" "^librewolf" "^firefox"'
@@ -104,11 +105,11 @@ if _has apt; then
     alias apt-why='apt rdepends --installed'
     alias apt-changes='apt changelog'
 
-    # deprecated, to be removed in the future
-    alias apt-install-no-recomments='apt-install-no-recommends'
+    # Deprecated: kept only for muscle memory. Points at the SAFE upgrade,
+    # which refuses any transaction that would remove packages.
     apt-install-no-recommends() {
-        echo "⚠️ apt-install-no-recommends is deprecated, use apt-upgrade-no-recommends" >&2
-        sudo apt install --only-upgrade --no-install-recommends "$@"
+      echo "⚠ apt-install-no-recommends is deprecated, use apt-upgrade-safe-no-recommends" >&2
+      sudo apt install --only-upgrade --no-install-recommends --no-remove "$@"
     }
 
     # build an "Just update everything" alias; apt first but if flatpak is installed, then also && flatpak update -y
