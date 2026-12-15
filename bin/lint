@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+#######################################################################
+# bin/lint -- syntax-check (and shellcheck) every shell file in the repo.
+#
+#   bin/lint          check everything
+#   bin/lint -q       only print problems and the final tally
+#
+# Why each check:
+#   dash -n   .profile is read by dash at graphical login, so it must be
+#             plain POSIX sh. dash is the strictest common sh: if dash
+#             parses it, any sh will.
+#   bash -n   files bash loads or runs.
+#   zsh -n    files zsh loads. The SHARED files (.aliases, .functions,
+#             helpers.sh) get both bash -n AND zsh -n, since both shells
+#             source them.
+#   ShellCheck catches real bugs (unquoted vars, bad tests...) in the
+#             bash/sh files. It doesn't understand zsh, so zsh-only files
+#             get just zsh -n. Skipped with a note if not installed.
+#
+# -n = "parse but don't run", so this is safe: nothing is executed.
+#
+# @return 0 if everything passed, 1 if anything failed
+# @see    https://www.shellcheck.net/wiki/  (every SCxxxx code explained)
+# @see    man dash, man bash, man zsh (search for "-n" / NO_EXEC)
+#
+# changelog:
+#   - added: replaces remembering four different commands.
+#######################################################################
+
+set -u
+
+# Run from the repo root, wherever we were called from (this script is
+# in <repo>/bin), so every path below is repo-relative.
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+
+QUIET=0
+[[ "${1:-}" == "-q" ]] && QUIET=1
+
+FAILED=0     # how many checks failed
+PASSED=0     # how many passed
+SKIPPED=0    # how many couldn't run (tool missing, file missing)
+
+#######################################################################
+# check -- run one checker on one file, vBulletin-style.
+#
+#   "bash -n  .bashrc ....................... done!"
+#
+# The checker's own output is only shown when it fails.
+#
+# @param  $1   label for the tool (e.g. "zsh -n")
+# @param  $2   file to check
+# @param  $@   (after shift 2) the command to run; the file is appended
+#######################################################################
+check() {
+    local label="$1" file="$2" out
+    shift 2
+
+    if [[ ! -f "$file" ]]; then
+        (( QUIET )) || printf '%-11s %-55s %s\n' "$label" "$file" "not here... skipping"
+        (( SKIPPED++ ))
+        return 0
+    fi
+
+    # Pad the line out with dots so the results line up in a column.
+    local line
+    line=$(printf '%-11s %s ' "$label" "$file")
+    while (( ${#line} < 67 )); do line+="."; done
+
+    if out=$("$@" "$file" 2>&1); then
+        (( QUIET )) || echo "$line done!"
+        (( PASSED++ ))
+    else
+        echo "$line FAILED"
+        # indent the tool's own complaints under the failing line
+        printf '%s\n' "$out" | sed 's/^/        /'
+        (( FAILED++ ))
+    fi
+}
+
+#######################################################################
+# need -- is a tool installed? Says so (once) when it isn't.
+#
+# @param  $1  command name
+# @return 0 if installed, 1 if not
+#######################################################################
+need() {
+    if command -v "$1" >/dev/null 2>&1; then
+        return 0
+    fi
+    echo "$1 isn't installed... skipping its checks"
+    (( SKIPPED++ ))
+    return 1
+}
+
+# -- The file lists --------------------------------------------------
+# POSIX sh (must work in dash)
+SH_FILES=(.profile)
+
+# Sourced by BOTH bash and zsh
+SHARED_FILES=(.aliases .functions .config/shell/helpers.sh)
+
+# bash only: rc files, plus every script in the two bin folders whose
+# first line says bash. (Other shebangs, e.g. python, are left out.)
+BASH_FILES=(.bashrc .bash_logout)
+for f in bin/* .local/bin/*; do
+    [[ -f "$f" ]] || continue
+    head -n 1 "$f" | grep -qE '^#!.*\bbash\b' && BASH_FILES+=("$f")
+done
+
+# zsh only
+ZSH_FILES=(.zshrc .zprofile .config/zsh/profiles/*.zsh .oh-my-zsh/custom/completions/_*)
+
+# -- Run them ----------------------------------------------------------
+echo "Linting dotfiles in $(pwd)"
+echo
+
+if need dash; then
+    for f in "${SH_FILES[@]}"; do check "dash -n" "$f" dash -n; done
+fi
+
+for f in "${SHARED_FILES[@]}" "${BASH_FILES[@]}"; do check "bash -n" "$f" bash -n; done
+
+if need zsh; then
+    for f in "${SHARED_FILES[@]}" "${ZSH_FILES[@]}"; do check "zsh -n" "$f" zsh -n; done
+fi
+
+if need shellcheck; then
+    # -S warning: skip style-only notes (info/style); report warnings
+    #             and errors.
+    # -e SC1090 -e SC1091: don't complain that it can't follow
+    #             `. ~/.aliases` and friends. Dotfiles load files from
+    #             $HOME at runtime, which shellcheck can't see from here;
+    #             those files get checked in their own right anyway.
+    # .profile is checked as POSIX sh; the shared files as bash
+    # (shellcheck has no zsh mode).
+    SC=(shellcheck -S warning -e SC1090 -e SC1091)
+    for f in "${SH_FILES[@]}"; do check "shellcheck" "$f" "${SC[@]}" -s sh; done
+    for f in "${SHARED_FILES[@]}" "${BASH_FILES[@]}"; do check "shellcheck" "$f" "${SC[@]}" -s bash; done
+fi
+
+echo
+echo "Passed: $PASSED   Failed: $FAILED   Skipped: $SKIPPED"
+if (( FAILED > 0 )); then
+    echo "Some checks failed... see above."
+    exit 1
+fi
+echo "All clean! =^_^="

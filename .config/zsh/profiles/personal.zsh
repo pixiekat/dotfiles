@@ -57,14 +57,46 @@ if _has jellyfin; then
         # Open the logs folder in your file manager (Dolphin, on KDE)
         alias jellyfin-open-logs='xdg-open /var/log/jellyfin'
 
+        ###
+        # _jellyfin_newest_log -- print the path of the newest Jellyfin log.
+        #
+        # Shared by the three aliases below (DRY: the `ls -t | head` used
+        # to be typed out in each). Jellyfin starts a new dated log file
+        # every day, so "newest" = today's.
+        #
+        # (N) is a zsh glob qualifier: "if nothing matches, give me
+        # nothing" instead of the "no matches found" error, so an empty
+        # log folder gets a friendly message.
+        #
+        # @return 0 and the path on stdout; 1 if there are no logs
+        ###
+        _jellyfin_newest_log() {
+            local -a logs
+            logs=(/var/log/jellyfin/*.log(N.om))   # om = newest first
+            if (( ${#logs} == 0 )); then
+                echo "No Jellyfin logs in /var/log/jellyfin... nothing to show" >&2
+                return 1
+            fi
+            print -r -- "${logs[1]}"
+        }
+
         # Follow the newest log; -F keeps following across rotation
-        alias jellyfin-tail-logs='tail -F "$(ls -t /var/log/jellyfin/*.log | head -n 1)"'
+        alias jellyfin-tail-logs='tail -F "$(_jellyfin_newest_log)"'
 
         # Just get the most recent log file and the latest lines with less but no following
-        alias jellyfin-less-logs='less "$(ls -t /var/log/jellyfin/*.log | head -n 1)"'
+        alias jellyfin-less-logs='less "$(_jellyfin_newest_log)"'
 
-        # Filter out the noise from the logs (xmltv refreshes, etc) and follow the rest
-        alias jellyfin-logs-no-refresh='jellyfin-less-logs | grep -viE "$JELLYFIN_LOG_NOISE"'
+        # Follow the newest log with the noise (xmltv refreshes, etc.) filtered out.
+        #
+        # --line-buffered: grep normally saves up its output in big chunks
+        # when it's writing into a pipe or file, so lines could show up late.
+        # This makes it pass each line on as soon as it arrives.
+        #
+        # changelog:
+        #   - fixed: it piped `less` into grep, which (less isn't interactive
+        #     in a pipe) printed the log once and stopped. The comment said
+        #     "follow", so it now really follows, like jellyfin-tail-logs.
+        alias jellyfin-logs-no-refresh='tail -F "$(_jellyfin_newest_log)" | grep --line-buffered -viE "$JELLYFIN_LOG_NOISE"'
     fi
 
     # ── Service control ─────────────────────────────────────────────

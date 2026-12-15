@@ -1,12 +1,59 @@
+# .editorconfig -- one set of whitespace rules for every editor.
+#
+# VS Code (with the EditorConfig extension), Sublime, vim, nano... read
+# this and set indent/newlines to match, so files don't drift between
+# editors. Sections lower down override earlier ones for matching files.
+#
+# Default for NEW kinds of files: 2 spaces. The shell files already use
+# 4 (and re-indenting them would bury real changes in a huge diff), so
+# they keep 4 below.
+#
+# @see https://editorconfig.org/
+# @see https://spec.editorconfig.org/
+#
+# changelog:
+#   - changed: default indent 4 -> 2; shell/zsh files pinned at 4.
+#   - added: sections for shell, JSON, git config, Markdown,
+#     Makefiles and Python.
+#   - fixed: missing newline at the end of this file.
+
 root = true
 
 [*]
 indent_style = space
-indent_size = 4
+indent_size = 2
 end_of_line = lf
 charset = utf-8
 trim_trailing_whitespace = true
 insert_final_newline = true
 
-[*.{js,rb,html,css}]
+# Shell: bash, zsh, POSIX sh. The extensionless rc files and the
+# scripts in bin/ folders are listed by name, since there's no extension
+# to match on.
+[{*.sh,*.bash,*.zsh,.aliases,.functions,.profile,.bashrc,.bash_logout,.zshrc,.zprofile,bin/*,.local/bin/*}]
+indent_size = 4
+
+# JSON: the files here are 4-space (composer, VS Code and Claude all
+# write them that way), so match them; oh-my-posh themes are 2-space.
+[*.json]
+indent_size = 4
+
+[*.omp.json]
 indent_size = 2
+
+# git config files use tabs (that's what `git config` itself writes).
+[{.gitconfig,.gitconfig.local,.gitmodules,**/.git/config}]
+indent_style = tab
+
+# Markdown: two spaces at the end of a line is a deliberate line break,
+# so don't strip trailing whitespace here.
+[*.md]
+trim_trailing_whitespace = false
+
+# Python (thebleep rules): PEP 8 says 4 spaces.
+[*.py]
+indent_size = 4
+
+# Makefiles NEED real tabs; spaces are a syntax error.
+[{Makefile,*.mk}]
+indent_style = tab

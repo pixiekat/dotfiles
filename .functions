@@ -650,7 +650,9 @@ if _has yt-dlp; then
         # assign to scalars FIRST: an empty slice expands to *no word at all*,
         # so testing it directly as [ -n "${arr[@]:1:1}" ] becomes [ -n ],
         # which is always true and would blank out the default ceiling.
+        # shellcheck disable=SC2124  # single-element slice into a scalar: intended (see above)
         local pos_id="${positional[@]:0:1}"
+        # shellcheck disable=SC2124  # same here
         local pos_res="${positional[@]:1:1}"
         id="$pos_id"
         [ -n "$pos_res" ] && res="$pos_res"
@@ -711,6 +713,8 @@ if _has yt-dlp; then
                 echo "  (use ' - ' or a plain hyphen instead)" >&2
                 return 1
             fi
+            # smart punctuation in the pattern is deliberate (it's what we look for)
+            # shellcheck disable=SC1110,SC1111
             if [[ "$title" == *[’‘“”—–]* ]]; then
                 echo "pixiekat-ytgrab: title has smart punctuation (’ ‘ “ ” — –); use plain ' \" -" >&2
                 return 1
@@ -776,6 +780,9 @@ if _has yt-dlp; then
         local out_tpl="$outdir/${air_date} ${title_tpl} [${source}] [%(upload_date>%Y-%m-%d)s - %(id)s].%(ext)s"
 
         # --- the grab ---------------------------------------------------------
+        # The curly quotes/dashes below are ON PURPOSE (they are what we
+        # replace), so tell shellcheck not to flag them as typos.
+        # shellcheck disable=SC1111
         local -a ytdlp_opts=(
             -f "$fmt"                            # selector from above
             --cookies-from-browser "$browser"    # single value: browser+keyring
@@ -1151,7 +1158,10 @@ pixiekat-dotfiles-set-permissions-on-media-folders() {
         return 1
     fi
 
-    local user="$(whoami)"
+    # declared, THEN assigned: `local x="$(cmd)"` returns local's own
+    # status (always 0), hiding a failed command. (shellcheck SC2155)
+    local user
+    user="$(whoami)"
 
     if (( dry_run )); then
         echo "=== DRY RUN: nothing will be changed ==="

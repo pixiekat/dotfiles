@@ -29,7 +29,7 @@ if [ -d "$RUSTDESK_DIR" ]; then
     fi
 
     echo "Switching back to original directory: $current_dir"
-    cd "$current_dir"
+    cd "$current_dir" || exit 1   # cd can fail (folder gone); stop rather than carry on in the wrong place
 else
     echo "Error: RustDesk directory '$RUSTDESK_DIR' does not exist."
     exit 1

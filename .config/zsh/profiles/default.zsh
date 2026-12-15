@@ -43,16 +43,46 @@ else
     fi
 fi
 
+###
 # Trash aliases
-typeset -g TRASH_DIR="/home/$USER/.local/share/Trash"
+#
+# TRASH_DIR follows the freedesktop.org Trash spec: $XDG_DATA_HOME/Trash,
+# which is ~/.local/share/Trash unless you've moved XDG_DATA_HOME. Inside:
+#   files/  the trashed things themselves
+#   info/   one .trashinfo per item (where it came from, and when)
+#
+# @see https://specifications.freedesktop.org/trash-spec/latest/
+#
+# changelog:
+#   - changed: TRASH_DIR used "/home/$USER/...", which is wrong for root
+#     (/root) or any home outside /home; now XDG_DATA_HOME, else $HOME.
+#   - fixed: trash-empty's fallback was `rm -rf $TRASH_DIR/*` in DOUBLE
+#     quotes, so the path was baked in unquoted when the alias was made.
+#     In zsh an empty trash also made `*` fail ("no matches found"), and
+#     `*` skips dotfiles. It now empties files/ and info/ by removing and
+#     recreating them, all paths quoted, and only after a y/N.
+###
+typeset -g TRASH_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"
 if _has gio; then
     alias trash-empty="gio trash --empty"
     alias trash-picking="gio trash --list"
-else
-    if [ -d "$TRASH_DIR" ]; then
-        alias trash-empty="rm -rf $TRASH_DIR/*"
-        alias trash-picking="find $TRASH_DIR -type f"
-    fi
+elif [ -d "$TRASH_DIR" ]; then
+    # read -q: zsh's one-key y/N prompt; true only for y/Y.
+    # `function name {` (not `name() {`) so that if a trash-empty ALIAS
+    # already exists, zsh can't alias-expand the name mid-definition.
+    function trash-empty {
+        if read -q "REPLY?Empty the trash in $TRASH_DIR? This cannot be undone. (y/N) "; then
+            echo
+            rm -rf -- "$TRASH_DIR/files" "$TRASH_DIR/info" \
+                && mkdir -p -- "$TRASH_DIR/files" "$TRASH_DIR/info" \
+                && echo "Emptying the trash........... done!"
+        else
+            echo
+            echo "Trash left alone... skipping"
+            return 1
+        fi
+    }
+    alias trash-picking='find "$TRASH_DIR/files" -mindepth 1'
 fi
 
 # ── bin-it <file>... ────────────────────────────────────────────────

@@ -122,6 +122,7 @@ DOTFILES=(
     .local/share/konsole/GNOME.colorscheme
     .local/share/konsole/PurPurNight-Konsole.colorscheme
     .nanorc
+    .oh-my-zsh/custom/completions/_weathr
     .oh-my-zsh/custom/plugins/you-should-use/you-should-use.plugin.zsh
     .oh-my-zsh/custom/plugins/you-should-use/zsh-you-should-use.plugin.zsh
     .profile
@@ -167,10 +168,15 @@ fi
 
 # -- Main installation loop -------------------------------------------------
 
-# we set a DOTFILES_PRIVATE_DIR variable to the dotfiles-private directory if it exists, else set it to empty string
+# DOTFILES_PRIVATE_DIR was worked out (and announced) in Configuration up
+# top; it's empty when there's no private clone. If we have one, add its
+# files to the list.
+#
+# changelog:
+#   - removed: a second "Using dotfiles-private directory" line here; the
+#     Configuration block already prints it, so every run said it twice.
 if [[ -n "$DOTFILES_PRIVATE_DIR" ]]; then
-    info "Found dotfiles-private directory, including those files in the installation process."
-    info "Using dotfiles-private directory: $DOTFILES_PRIVATE_DIR"
+    info "Including dotfiles-private files in the installation."
 
     DOTFILES+=(
         .gitconfig.local
