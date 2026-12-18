@@ -304,7 +304,7 @@ jail-roll-call() {
 # ---------------------------------------------------------------------------
 _phpx='docker compose -f ~/webdev/projects/docker/php-extras/docker-compose.yml exec -u "$(id -u):$(id -g)" -w "$PWD"'
 
-for _v in 83 84 85 86; do
+for _v in 56 83 84 85 86; do
   alias "php${_v}=${_phpx} php${_v} php"
   alias "composer${_v}=${_phpx} php${_v} composer"
 done
