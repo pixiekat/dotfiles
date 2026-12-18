@@ -293,3 +293,25 @@ jail-roll-call() {
         fi
     done <<< "$sets"
 }
+
+# ---------------------------------------------------------------------------
+# PHP via php-extras containers: php83..php86 and composer83..composer86.
+# Adding a version = add its number to the list below (and a service in compose).
+#
+# _phpx is in SINGLE quotes, so its value keeps "$PWD" and "$(id ...)" as
+# literal text. The loop copies that text into each alias, and they're only
+# worked out when you actually RUN the alias, so the current folder is right every time.
+# ---------------------------------------------------------------------------
+_phpx='docker compose -f ~/webdev/projects/docker/php-extras/docker-compose.yml exec -u "$(id -u):$(id -g)" -w "$PWD"'
+
+for _v in 83 84 85 86; do
+  alias "php${_v}=${_phpx} php${_v} php"
+  alias "composer${_v}=${_phpx} php${_v} composer"
+done
+
+# Defaults: plain "php" / "composer" use 8.4. Change the number to switch.
+alias php='php84'
+alias composer='composer84'
+
+# The aliases already contain the expanded text, so the helpers can go.
+unset _phpx _v
