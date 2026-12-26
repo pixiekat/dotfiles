@@ -351,6 +351,24 @@ for file in "${DOTFILES[@]}"; do
             fi
             ;;
 
+        # oh-my-zsh completions: make sure the FOLDER isn't group/world-writable.
+        # Mint's umask (002) means mkdir -p creates it as 775, and zsh's
+        # compaudit then calls it insecure, so omz won't load completions from it.
+        # (compaudit forgives group-write only if nobody else is in your group.)
+        # Lives up here, before the already-linked skip, so that re-running the
+        # installer also repairs machines where the symlink already exists.
+        # @see compaudit in `man zshcompsys`
+        *.oh-my-zsh/custom/completions/*)
+            completions_dir="$(dirname "$dest")"
+            if [[ "$IS_DRY_RUN" == "True" ]]; then
+                info "[DRY RUN] Would chmod 755 $completions_dir"
+            else
+                info "Setting permissions: chmod 755 $completions_dir"
+                mkdir -p "$completions_dir"    # may not exist yet on a fresh install
+                chmod 755 "$completions_dir"   # always enforce
+            fi
+            ;;
+
     esac
 
     # ------------------------------------------------------------------
