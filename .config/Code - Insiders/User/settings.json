@@ -26,7 +26,7 @@
     "dart.debugExternalPackageLibraries": true,
     "dart.debugSdkLibraries": false,
     "editor.tabSize": 2,
-    "php.debug.executablePath": "/usr/bin/php8.5",
+    "php.debug.executablePath": "docker compose -f ~/webdev/projects/docker/php-extras/docker-compose.yml exec php84 php",
     "editor.accessibilitySupport": "off",
     "github.copilot.editor.enableAutoCompletions": true,
     "markdownlint.config": {
